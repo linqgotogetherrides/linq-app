@@ -30,6 +30,7 @@ import SavePlaceSheet from '@/src/components/SavePlaceSheet';
 import { useRouteMetrics } from '@/src/hooks/useRouteMetrics';
 import type { SavedLocation } from '@/src/types';
 import { colors, spacing, font, radius, shadow } from '@/src/theme/tokens';
+import { calculateFairShare, calculatePassengerContribution, updateRouteAndPricing, updateSliderPercentage, getSliderDisplay, getBreakdownText, VEHICLE_OPERATING_COSTS } from '@/src/lib/rideDraft';
 
 const DAYS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
 const DAY_PRESETS = [
@@ -140,6 +141,7 @@ export default function CreateRide() {
   const [transport, setTransport] = useState<'car' | 'bike' | 'auto'>('car');
   const [availableSeats, setAvailableSeats] = useState(1);
   const draft = getRideDraft();
+  // Price is now the passenger contribution (at current slider percentage)
   const [price, setPrice] = useState<number>(draft?.price ?? 0);
   const [womenOnly, setWomenOnly] = useState(user?.womenOnlyMode ?? false);
   const [model, setModel] = useState('');
@@ -163,17 +165,47 @@ export default function CreateRide() {
   const [passengers, setPassengers] = useState<{ name: string; sub: string; self?: boolean; data?: PassengerData }[]>([
     { name: 'Passenger 1', sub: 'Myself', self: true },
   ]);
+  const [occPassengers, setOccPassengers] = useState<{ name: string; sub: string; self?: boolean; data?: PassengerData }[]>([
+    { name: 'Occupant 1', sub: 'Myself', self: true }
+  ]);
+
+  // ============================================================
+  // PRICING CALCULATION: Update route and pricing when locations or vehicle changes
+  // ============================================================
+
+  // Recalculate pricing when route metrics, vehicle, or occupancy changes
+  const pricingReactMemo = useMemo(() => {
+    if (!routeMetrics) return;
+    const vehicleKind = transport; // 'car' | 'bike' | 'auto'
+    const totalOccupants = Math.max(1, availableSeats + occPassengers.length); // driver + passengers
+
+    return updateRouteAndPricing(
+      routeMetrics.distanceMeters,
+      vehicleKind,
+      totalOccupants
+    );
+  }, [routeMetrics?.distanceMeters, transport, availableSeats, occPassengers.length]);
+
+  // Sync draft state from memo
+  useEffect(() => {
+    if (pricingReactMemo) {
+      setPrice(pricingReactMemo.price);
+      setPassengers(pricingReactMemo.passengers ?? passengers);
+      setOccPassengers(pricingReactMemo.occPassengers ?? occPassengers);
+    }
+  }, [pricingReactMemo?.price, pricingReactMemo?.passengers, pricingReactMemo?.occPassengers, price, passengers, occPassengers]);
 
   // One source of truth for the displayed price. Previously the label showed the
   // raw state (0 on a fresh form) while the slider thumb sat at its floor, so
   // the two disagreed about what the price was.
-  const priceFloor = 50;
-  const priceCeiling = 300;
-  const sliderPrice = Math.min(priceCeiling, Math.max(priceFloor, price || 0));
-  // A seeker posting their availability has no seat to sell, so no price is
-  // asked for or required. A rider offering seats must set one.
-  const priceRequired = hasVehicle;
-  const priceIsSet = price >= priceFloor;
+  const priceFloor = 0;
+  const priceCeiling = // No upper ceiling - max is 100% of fair share, enforced server-side
+    draft?.fairSharePerPerson ?? 0;
+  // The effective ceiling is the fair share; slider max is dynamically set
+
+  const sliderPrice = price; // Use price directly; it's already calibrated to fair share
+  const pricingPercentage = draft?.pricingPercentage ?? 100;
+  const priceIsSet = price >= 0; // Always valid now
 
   // For a ride today, departure times already gone must not be selectable.
   // A future date has no such restriction.
@@ -212,10 +244,13 @@ export default function CreateRide() {
       setTravelTime(existing.time ?? '');
       setReturnTime(existing.returnTime ?? '');
       setTravelDate(toIsoDate(existing.dateISO ?? existing.date) ?? '');
+      // Restore the previously-set price, or calculate anew
       setPrice(existing.pricePerSeat || 0);
       setRideType(existing.type === 'planned' ? 'planned' : 'daily');
       setWomenOnly(existing.womenOnly ?? false);
       setAvailableSeats(Math.max(1, existing.seatsAvailable || 1));
+      // Restore passenger/occupant counts from existing ride
+      setOccPassengers(existing.occPassengers || [{ name: 'Occupant 1', sub: 'Myself', self: true }]);
     })();
     return () => {
       cancelled = true;
@@ -244,25 +279,37 @@ export default function CreateRide() {
 
   // Price is derived from the real road route, not a hardcoded 150.
   React.useEffect(() => {
-    if (!routeMetrics) return;
-    const suggested = suggestPricePerSeat(routeMetrics.distanceMeters);
-    if (suggested > 0) setPrice(suggested);
+    // Recalculate pricing whenever route metrics change
+    // This will be handled by the memo above, but also handle initial mount
+    if (!routeMetrics) {
+      setPrice(0);
+      return;
+    }
+    // The pricing is now handled by the memo/react state above
   }, [routeMetrics]);
 
   // Mirror the form into the module-level draft so a remount (for example
   // after the location flow) cannot wipe what the rider already entered.
   React.useEffect(() => {
-    updateRideDraft({ travelTime, returnTime, travelDate, price });
-  }, [travelTime, returnTime, travelDate, price]);
+    // Update draft with current form state
+    const totalOccupants = Math.max(1, availableSeats + occPassengers.length);
+    if (pricingReactMemo) {
+      updateRideDraft({
+        travelTime,
+        returnTime,
+        travelDate,
+        price,
+        pricingPercentage,
+        vehicleKind: transport,
+      });
+    }
+  }, [travelTime, returnTime, travelDate, price, pricingPercentage, transport]);
 
   // Modals
   const [timePicker, setTimePicker] = useState<null | 'travel' | 'return'>(null);
   const [datePicker, setDatePicker] = useState(false);
-  const [womenOnlyInfo, setWomenOnlyInfo] = useState(false);
-  const [occPassengers, setOccPassengers] = useState<{ name: string; sub: string; self?: boolean; data?: PassengerData }[]>([
-    { name: 'Occupant 1', sub: 'Myself', self: true }
-  ]);
-  const [passengerModal, setPassengerModal] = useState<{ open: boolean; idx: number | null; type: 'req' | 'occ' }>({ open: false, idx: null, type: 'req' });
+  const [womenOnlyInfo, setWomenOnlyInfo] = state(false);
+  // Note: occPassengers state is managed separately for occupied seats UI
 
   const openAddPassenger = () => setPassengerModal({ open: true, idx: null, type: 'req' });
   const openEditPassenger = (idx: number) => setPassengerModal({ open: true, idx, type: 'req' });
@@ -346,6 +393,16 @@ export default function CreateRide() {
   };
 
   const saveRide = async (status: 'active' | 'draft') => {
+    // Validate pricing before publishing
+    // Check that contribution does not exceed fair share
+    const totalOccupants = Math.max(1, availableSeats + occPassengers.length);
+    const fairShare = draft?.fairSharePerPerson ?? 0;
+
+    if (price > fairShare) {
+      showToast('Contribution cannot exceed the fair share per passenger. Please adjust the slider.');
+      return;
+    }
+
     // A price of 0 is "not set", not free. Refuse to publish rather than write a
     // row that later renders as a bogus Rs 0 seat. Only riders are asked for one.
     // A planned ride cannot be dated in the past. Daily rides recur, so only the
@@ -362,6 +419,7 @@ export default function CreateRide() {
       showToast('Set a price per seat before saving.');
       return;
     }
+
     if (editingRideId && user?.id) {
       // Update the existing post rather than creating a second one.
       setPublishing(true);
@@ -430,8 +488,8 @@ export default function CreateRide() {
         date: travelDate,
         days: days.map((day) => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][day]),
         pricePerSeat: hasVehicle ? sliderPrice : 0,
-        // Only a rider has a vehicle. A seeker post carries none, and sending an
-        // empty object here would have written a vehicle row with no real data.
+        // Only a rider has a vehicle. A seeker posting their availability has no seat to sell, so no price is
+        // asked for or required. A rider offering seats must set one.
         vehicle: hasVehicle
           ? {
               id: '',
@@ -499,10 +557,33 @@ export default function CreateRide() {
             <PrimaryButton title="View My Rides" icon="car" onPress={() => router.replace('/(tabs)/rides')} />
             <PrimaryButton title="Back to Home" variant="secondary" onPress={() => router.replace('/(tabs)/home')} />
           </View>
-        </View>
+        </SafeAreaView>
       </SafeAreaView>
     );
   }
+
+  // ============================================================
+  // SET YOUR CONTRIBUTION SECTION
+  // ============================================================
+
+  const pricingDisplay = getSliderDisplay({
+    fairSharePerPerson: draft?.fairSharePerPerson,
+    totalJourneyCost: draft?.totalJourneyCost,
+    pricingPercentage: draft?.pricingPercentage ?? 100,
+    price: draft?.price ?? 0,
+    vehicleKind: draft?.vehicleKind ?? 'car',
+  });
+
+  const breakdownText = getBreakdownText({
+    fairSharePerPerson: draft?.fairSharePerPerson,
+    distanceKm: draft?.breakdown?.distance_km,
+    costPerKm: draft?.breakdown?.cost_per_km,
+    totalJourneyCost: draft?.totalJourneyCost,
+    driverShare: draft?.breakdown?.driver_share,
+    passengerContribution: draft?.price ?? 0,
+    pricingPercentage: draft?.pricingPercentage ?? 100,
+    totalOccupants: draft?.breakdown?.total_occupants ?? 1,
+  });
 
   return (
     <SafeAreaView style={styles.container} edges={['top']} testID="create-ride-screen">
@@ -617,7 +698,7 @@ export default function CreateRide() {
             )}
 
             <View style={[styles.rowBetween, { marginTop: spacing.lg }]}>
-              <Text style={styles.smallLabel}>Do you have a vehicle?</Text>
+              <Text style={styles.smallLabelCaps}>Do you have a vehicle?</Text>
               <View style={styles.yesNo}>
                 <Pressable testID="vehicle-no" onPress={() => setHasVehicle(false)} style={[styles.yesNoBtn, !hasVehicle && styles.yesNoActive]}><Text style={[styles.yesNoText, !hasVehicle && styles.yesNoTextActive]}>No</Text></Pressable>
                 <Pressable testID="vehicle-yes" onPress={() => setHasVehicle(true)} style={[styles.yesNoBtn, hasVehicle && styles.yesNoActive]}><Text style={[styles.yesNoText, hasVehicle && styles.yesNoTextActive]}>Yes</Text></Pressable>
@@ -695,48 +776,158 @@ export default function CreateRide() {
                 <View style={styles.rowBetween}>
                   <Text style={styles.smallLabelCaps}>Price Per Seat</Text>
                   <Text style={[styles.priceVal, !priceIsSet && styles.priceUnset]}>
-                    {priceIsSet ? `₹${sliderPrice}` : 'Not set'}
+                    {priceIsSet ? `₹${price}` : 'Not set'}
                   </Text>
                 </View>
-                <Slider
-                  style={{ width: '100%', height: 40, marginTop: spacing.xs, marginBottom: -spacing.xs }}
-                  minimumValue={priceFloor}
-                  maximumValue={priceCeiling}
-                  step={10}
-                  value={sliderPrice}
-                  onValueChange={setPrice}
-                  minimumTrackTintColor={colors.primary}
-                  maximumTrackTintColor={colors.surfaceSecondary}
-                  thumbTintColor={colors.primary}
-                />
-                <View style={styles.rowBetween}><Text style={styles.sliderEnd}>₹50</Text><Text style={styles.sliderEnd}>₹300</Text></View>
-                <Text style={styles.note}>
-                  {routeMetrics?.distanceMeters
-                    ? `Suggested at ₹2 per km for your ${(routeMetrics.distanceMeters / 1000).toFixed(1)} km. Drag to adjust.`
-                    : 'Pick your pickup and destination to get a suggested price, or drag to set your own.'}
-                </Text>
+
+                // ============================================================
+                // SET YOUR CONTRIBUTION SECTION (NEW)
+                // ============================================================
+                
+                <View style={{ marginTop: spacing.lg, marginBottom: spacing.lg }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.sm }}>
+                    <Text style={styles.smallLabel}>Set Your Contribution</Text>
+                    <Text style={[styles.smallLabel, { color: colors.textTertiary }]}>₹{price}</Text>
+                  </View>
+
+                  <View style={styles.contributionCard}>
+                    <View style={styles.expenseRow}>
+                      <Text style={styles.expenseLabel}>Estimated total journey expense</Text>
+                      <Text style={styles.expenseValue}>₹{draft?.totalJourneyCost?.toFixed(2) || '0.00'}</Text>
+                    </View>
+
+                    <View style={styles.fairShareRow}>
+                      <Text style={styles.fairShareLabel}>Recommended fair contribution</Text>
+                      <Text style={styles.fairShareValue}>₹{draft?.fairSharePerPerson?.toFixed(2) || '0.00'}</Text>
+                    </View>
+
+                    <View style={styles.sliderContainer}>
+                      <Text style={styles.sliderMin}>0%</Text>
+                      <Slider
+                        style={{ width: '100%', height: 40, marginTop: spacing.xs, marginBottom: -spacing.xs }}
+                        minimumValue={0}
+                        maximumValue={100}
+                        step={1}
+                        value={pricingPercentage}
+                        onValueChange={updateSliderPercentage}
+                        minimumTrackTintColor={colors.primary}
+                        maximumTrackTintColor={colors.surfaceSecondary}
+                        thumbTintColor={colors.primary}
+                      />
+                      <View style={styles.sliderEndValues}>
+                        <Text style={styles.sliderEnd}>₹0</Text>
+                        <Text style={styles.sliderEnd}>₹{draft?.fairSharePerPerson?.toFixed(2) || '0'}</Text>
+                      </View>
+                    </View>
+
+                    <View style={styles.yourContributionRow}>
+                      <Text style={styles.yourContributionLabel}>Your contribution</Text>
+                      <Text style={styles.yourContributionValue}>₹{price}</Text>
+                    </View>
+
+                    <View style={styles.breakdownBox}>
+                      <Text style={styles.breakdownText}>{breakdownText}</Text>
+                    </View>
+                  </View>
+                </View>
+
+                {/* Anti-profit business rule message */}
+                {draft?.totalJourneyCost > 0 && fairShare > 0 && (
+                  <View style={{ marginTop: spacing.sm, padding: spacing.md, backgroundColor: colors.successLight, borderRadius: radius.md, borderWidth: 1, borderColor: colors.success }}>
+                    <Text style={styles.antiProfitText}>
+
+You're sharing your journey, not running a taxi service. Your contribution is calculated fairly based on shared travel expenses.
+
+</Text>
+                  </View>
+                )}
+              </View>
+
+              {user?.gender === 'female' && (
+                <View style={[styles.rowBetween, { marginTop: spacing.lg }]}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 }}>
+                    <Text style={styles.smallLabel}>Women only mode</Text>
+                    <Pressable onPress={() => setWomenOnlyInfo(true)} style={{ padding: 4 }}>
+                      <Ionicons name="information-circle" size={22} color={colors.textSecondary} />
+                    </Pressable>
+                  </View>
+                  <Switch 
+                    value={womenOnly} 
+                    onValueChange={setWomenOnly} 
+                    trackColor={{ false: colors.border, true: '#FF69B4' }} 
+                    thumbColor="#FFFFFF"
+                    //@ts-ignore
+                    activeTrackColor="#FF69B4"
+                    testID="create-women-only" 
+                  />
+                </View>
+              )}
+            }
+
+            {rideType === 'daily' ? (
+              <View style={{ marginTop: spacing.lg }}>
+                <View style={[styles.rowBetween, { marginBottom: spacing.sm }]}>
+                  <Text style={styles.smallLabel}>Select Days</Text>
+                </View>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: spacing.sm, marginBottom: spacing.sm }}>
+                  {DAY_PRESETS.map((preset, idx) => {
+                    const isActive = presetIdx === idx;
+                    return (
+                      <Pressable 
+                        key={preset.label} 
+                        style={[styles.presetChip, isActive && styles.presetChipActive]} 
+                        onPress={() => {
+                          setPresetIdx(idx);
+                          setDays(preset.days);
+                        }}
+                      >
+                        <Text style={[styles.presetChipText, isActive && styles.presetChipTextActive]}>{preset.label}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+                <View style={styles.daysRow}>
+                  {DAYS.map((d, i) => (
+                    <Pressable key={i} testID={`create-day-${i}`} onPress={() => toggleDay(i)} style={[styles.dayChip, days.includes(i) && styles.dayChipActive]}>
+                      <Text style={[styles.dayText, days.includes(i) && styles.dayTextActive]}>{d}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+                <View style={styles.timeGrid}>
+                  <Pressable style={styles.timeBox} onPress={() => setTimePicker('travel')}><Text style={styles.smallLabel}>Travel Time</Text><View style={styles.timeSelect}><Text style={[styles.timeSelectText, !travelTime && styles.timeUnset]}>{travelTime || 'Not set'}</Text><Ionicons name="chevron-down" size={14} color={colors.textSecondary} /></View></Pressable>
+                  <Pressable style={styles.timeBox} onPress={() => setTimePicker('return')}><Text style={styles.smallLabel}>Return Time</Text><View style={styles.timeSelect}><Text style={[styles.timeSelectText, !returnTime && styles.timeUnset]}>{returnTime || 'Not set'}</Text><Ionicons name="chevron-down" size={14} color={colors.textSecondary} /></View></Pressable>
+                </View>
+              </View>
+            ) : (
+              <View style={styles.timeGrid}>
+                <Pressable style={styles.timeBox} onPress={() => setDatePicker(true)}><Text style={styles.smallLabel}>Travel Date</Text><View style={styles.timeSelect}><Text style={[styles.timeSelectText, !travelDate && styles.timeUnset]}>{formatTravelDate(travelDate) || 'Not set'}</Text><Ionicons name="chevron-down" size={14} color={colors.textSecondary} /></View></Pressable>
+                <Pressable style={styles.timeBox} onPress={() => setTimePicker('travel')}><Text style={styles.smallLabel}>Travel Time</Text><View style={styles.timeSelect}><Text style={styles.timeSelectText}>{travelTime}</Text><Ionicons name="chevron-down" size={14} color={colors.textSecondary} /></View></Pressable>
               </View>
             )}
 
-            {user?.gender === 'female' && (
-              <View style={[styles.rowBetween, { marginTop: spacing.lg }]}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 }}>
-                  <Text style={styles.smallLabel}>Women only mode</Text>
-                  <Pressable onPress={() => setWomenOnlyInfo(true)} style={{ padding: 4 }}>
-                    <Ionicons name="information-circle" size={22} color={colors.textSecondary} />
-                  </Pressable>
-                </View>
-                <Switch 
-                  value={womenOnly} 
-                  onValueChange={setWomenOnly} 
-                  trackColor={{ false: colors.border, true: '#FF69B4' }} 
-                  thumbColor="#FFFFFF"
-                  //@ts-ignore
-                  activeTrackColor="#FF69B4"
-                  testID="create-women-only" 
-                />
-              </View>
-            )}
+            <View style={styles.rowBetween}>
+              <Text style={styles.smallLabelCaps}>Price Per Seat</Text>
+              <Text style={[styles.priceVal, !priceIsSet && styles.priceUnset]}>
+                {priceIsSet ? `₹${sliderPrice}` : 'Not set'}
+              </Text>
+            </View>
+            <Slider
+              style={{ width: '100%', height: 40, marginTop: spacing.xs, marginBottom: -spacing.xs }}
+              minimumValue={priceFloor}
+              maximumValue={priceCeiling}
+              step={10}
+              value={sliderPrice}
+              onValueChange={setPrice}
+              minimumTrackTintColor={colors.primary}
+              maximumTrackTintColor={colors.surfaceSecondary}
+              thumbTintColor={colors.primary}
+            />
+            <View style={styles.rowBetween}><Text style={styles.sliderEnd}>₹{priceFloor}</Text><Text style={styles.sliderEnd}>₹{priceCeiling}</Text></View>
+            <Text style={styles.note}>
+              {routeMetrics?.distanceMeters
+                ? `Suggested at ₹${(routeMetrics.distanceMeters / 1000 * 2).toFixed(1)} per km for your ${(routeMetrics.distanceMeters / 1000).toFixed(1)} km. Drag to adjust.`
+                : 'Pick your pickup and destination to get a suggested price, or drag to set your own.'}
+            </Text>
           </View>
         </ScrollView>
 
@@ -797,7 +988,7 @@ export default function CreateRide() {
           <View style={styles.modalOverlay}>
             <View style={styles.modalContent}>
               <Text style={styles.modalTitle}>Women only mode</Text>
-              <Text style={styles.modalText}>If enabled, your rides and profile will only be visible to women, and you’ll only see women users.</Text>
+              <Text style={styles.modalText}>If enabled, your rides and profile will only be visible to women, and you'll only see women users.</Text>
               <PrimaryButton title="Got it" onPress={() => setWomenOnlyInfo(false)} />
             </View>
           </View>
@@ -878,17 +1069,88 @@ const styles = StyleSheet.create({
   transportChip: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 4, height: 68, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
   transportActive: { backgroundColor: colors.primary, borderColor: colors.primary },
   transportText: { fontSize: font.size.sm, color: colors.textSecondary, fontWeight: font.weight.medium },
+
   input: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surfaceSecondary, height: 48, justifyContent: 'center', paddingHorizontal: spacing.md, marginTop: 4, marginBottom: spacing.md },
   inputText: { fontSize: font.size.base, color: colors.textPrimary },
+
   seatsGrid: { flexDirection: 'row', gap: spacing.lg, marginBottom: spacing.md },
   priceVal: { fontSize: font.size.lg, color: colors.primary, fontWeight: font.weight.medium },
   priceUnset: { color: colors.textTertiary },
   timeUnset: { color: colors.textTertiary },
+
   sliderTrack: { height: 6, backgroundColor: colors.surfaceSecondary, borderRadius: 3, marginTop: spacing.md, marginBottom: spacing.sm, justifyContent: 'center' },
   sliderFill: { height: 6, backgroundColor: colors.primary, borderRadius: 3 },
   sliderThumb: { position: 'absolute', width: 22, height: 22, borderRadius: 11, backgroundColor: colors.primary, borderWidth: 3, borderColor: colors.surface, marginLeft: -11, ...shadow.sm },
   sliderEnd: { fontSize: font.size.xs, color: colors.textTertiary },
+
   note: { fontSize: font.size.xs, color: colors.textTertiary, marginTop: spacing.sm },
+
+  // ============================================================
+  // NEW STYLES FOR CONTRIBUTION SECTION
+  // ============================================================
+
+  contributionCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    padding: spacing.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    marginTop: spacing.lg,
+    ...shadow.sm,
+  },
+
+  expenseRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.sm },
+  expenseLabel: { fontSize: font.size.sm, color: colors.textSecondary },
+  expenseValue: { fontSize: font.size.lg, color: colors.primary, fontWeight: font.weight.medium },
+
+  fairShareRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.sm },
+  fairShareLabel: { fontSize: font.size.sm, color: colors.textSecondary },
+  fairShareValue: { fontSize: font.size.lg, color: colors.primary, fontWeight: font.weight.medium },
+
+  sliderContainer: {
+    marginVertical: spacing.md,
+  },
+
+  sliderMin: { fontSize: font.size.xs, color: colors.textTertiary, marginRight: spacing.xs },
+  sliderMax: { fontSize: font.size.xs, color: colors.textTertiary, marginLeft: spacing.xs },
+
+  sliderEndValues: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: spacing.xs,
+    fontSize: font.size.xs,
+    color: colors.textTertiary,
+  },
+
+  yourContributionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.sm, paddingTop: spacing.sm, borderTopWidth: 1, borderTopColor: colors.divider },
+  yourContributionLabel: { fontSize: font.size.sm, color: colors.textSecondary },
+  yourContributionValue: { fontSize: font.size.lg, color: colors.primary, fontWeight: font.weight.medium },
+
+  breakdownBox: {
+    marginTop: spacing.md,
+    padding: spacing.md,
+    backgroundColor: colors.surfaceSecondary,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    fontSize: font.size.xs,
+    color: colors.textTertiary,
+  },
+
+  antiProfitCard: {
+    marginTop: spacing.lg,
+    padding: spacing.md,
+    backgroundColor: colors.successLight,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.success,
+  },
+
+  antiProfitText: {
+    fontSize: font.size.xs,
+    color: colors.success,
+    fontWeight: font.weight.medium,
+  },
 
   footer: { padding: spacing.lg, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.surface },
 
