@@ -133,7 +133,13 @@ async def get_vehicle_cost(vehicle_kind: str):
 # ============================================================
 
 @api_router.post("/pricing/calculate-fair-contribution/", response_model=dict)
-async def calculate_fair_contribution(ride_id: str):
+async def calculate_fair_contribution(
+  ride_id: str,
+  distance_km: float = 0,
+  vehicle_kind: str = "car",
+  occupied_seats: int = 1,
+  pricing_percentage: int = 100,
+):
     """
     Calculate fair cost-sharing contribution for a ride.
     
@@ -142,23 +148,18 @@ async def calculate_fair_contribution(ride_id: str):
     - Fair Share Per Person = Total Journey Cost / Total Number of Occupants
     - Passenger Contribution = Fair Share × Selected Percentage / 100
     
+    Parameters should be provided from the ride data:
+    - distance_km: from ride.total_distance_meters / 1000
+    - vehicle_kind: from ride.vehicle_kind (bike, scooter, petrol_car, diesel_car, ev_car)
+    - occupied_seats: from ride.occupied_seats (driver + passengers)
+    - pricing_percentage: from the slider (0-100)
+    
     Returns total cost, fair share, driver share, passenger contribution, etc.
+    Anti-profit enforcement: passenger contribution will be capped at 100% of fair share.
     """
-    from fastapi import HTTPException
+    import math
     
     try:
-        # Calculate using the backend logic
-        # We need ride data - in production this would query Supabase
-        # For now, we'll use the ride data from the database
-        
-        # Try to get ride data from Supabase via the existing service
-        # For now, use default calculation with configurable costs
-        
-        # Default values - in production these would come from the ride row + Supabase lookup
-        distance_km = 20.0  # Would come from ride.total_distance_meters / 1000
-        vehicle_kind = "petrol_car"  # Would come from ride.vehicle_kind
-        occupied_seats = 3  # Would come from ride.occupied_seats
-        
         # Get operating cost for the vehicle type
         vehicle_costs = {
             "bike": 3.08,
@@ -173,17 +174,25 @@ async def calculate_fair_contribution(ride_id: str):
         # Calculate total journey cost
         total_journey_cost = round(distance_km * cost_per_km, 2)
         
+        # Ensure non-negative
+        total_journey_cost = max(0, total_journey_cost)
+        
         # Calculate fair share (driver + passengers)
-        fair_share_per_person = round(total_journey_cost / occupied_seats, 2)
+        # Ensure occupied_seats is at least 1
+        effective_occupants = max(1, occupied_seats)
+        fair_share_per_person = round(total_journey_cost / effective_occupants, 2)
         
         # Driver's share = fair share (driver is also a participant)
         driver_share = fair_share_per_person
         
-        # Passenger contribution at 100% (default)
-        passenger_contribution_100 = fair_share_per_person
+        # Calculate passenger contribution at the selected percentage
+        passenger_contribution = round(fair_share_per_person * pricing_percentage / 100, 2)
         
-        # Calculate at selected percentage
-        passenger_contribution = round(fair_share_per_person * 100 / 100, 2)  # at 100%
+        # Ensure passenger contribution doesn't exceed fair share
+        # (this is the anti-profit enforcement)
+        max_allowed = fair_share_per_person  # 100% of fair share
+        if passenger_contribution > max_allowed:
+          passenger_contribution = max_allowed
         
         result = {
             "ride_id": ride_id,
@@ -191,13 +200,18 @@ async def calculate_fair_contribution(ride_id: str):
             "distance_km": distance_km,
             "cost_per_km": cost_per_km,
             "occupancy_count": occupied_seats,
-            "total_occupants": occupied_seats,
+            "total_occupants": effective_occupants,
             "fair_share_per_person": fair_share_per_person,
             "driver_share": driver_share,
-            "passenger_contribution_100_percent": passenger_contribution_100,
-            "pricing_percentage": 100,
-            "passenger_contribution_at_percentage": passenger_contribution,
+            "passenger_contribution": passenger_contribution,
+            "maximum_allowed": max_allowed,
+            "pricing_percentage": pricing_percentage,
             "calculation_status": "success",
+            "anti_profit_enforcement": {
+                "passenger_capped_at_max": passenger_contribution < max_allowed
+                  or passenger_contribution == max_allowed,
+                "max_percentage": 100,
+            },
         }
         
         return result
@@ -207,17 +221,33 @@ async def calculate_fair_contribution(ride_id: str):
 
 
 @api_router.post("/pricing/validate-contribution/", response_model=dict)
-async def validate_contribution(validation: RoutePricingValidate):
+async def validate_contribution(
+  ride_id: str,
+  passenger_contribution: float,
+  pricing_percentage: int = 100,
+  distance_km: float = 0,
+  vehicle_kind: str = "car",
+  occupied_seats: int = 1,
+):
     """
     Validate that a passenger contribution does not exceed the fair share limit.
     
     Anti-profit protection: Reject any contribution exceeding 100% of the calculated
     fair share. This is enforced server-side, not client-side only.
+    
+    Parameters should be provided from the ride data:
+    - distance_km: from ride.total_distance_meters / 1000
+    - vehicle_kind: from ride.vehicle_kind
+    - occupied_seats: from ride.occupied_seats
+    - pricing_percentage: from the slider (0-100)
+    - passenger_contribution: the contribution amount to validate
+    
+    Returns validation result indicating if the contribution is within the allowed limit.
     """
-    from fastapi import HTTPException
+    import math
     
     try:
-        # Get vehicle operating cost
+        # Get operating cost for the vehicle type
         vehicle_costs = {
             "bike": 3.08,
             "scooter": 3.28,
@@ -226,35 +256,41 @@ async def validate_contribution(validation: RoutePricingValidate):
             "ev_car": 2.50,
         }
         
-        cost_per_km = vehicle_costs.get(validation.vehicle_kind, 2.0)
+        cost_per_km = vehicle_costs.get(vehicle_kind, 2.0)  # fallback ₹2/km
         
         # Calculate total journey cost
-        # In production, distance_km would come from the ride's total_distance_meters
-        distance_km = 20.0  # Placeholder - would query ride data
         total_journey_cost = round(distance_km * cost_per_km, 2)
+        total_journey_cost = max(0, total_journey_cost)
         
-        # Calculate fair share
-        # In production, occupancy_count would come from the ride's occupied_seats
-        occupancy_count = 3  # Placeholder
-        fair_share_per_person = round(total_journey_cost / occupancy_count, 2)
+        # Calculate fair share (driver + passengers)
+        effective_occupants = max(1, occupied_seats)
+        fair_share_per_person = round(total_journey_cost / effective_occupants, 2)
         
         # Maximum allowed = fair share × pricing_percentage / 100
-        max_allowed = round(fair_share_per_person * validation.pricing_percentage / 100, 2)
+        # At 100%, max = fair share (driver's share cap)
+        # At lower percentages, max is proportionally lower
+        max_allowed = round(fair_share_per_person * pricing_percentage / 100, 2)
         
         # Validation logic
-        is_valid = validation.passenger_contribution <= max_allowed
-        is_negative = validation.passenger_contribution < 0
+        # Passenger contribution must not be negative and must not exceed the maximum allowed
+        is_valid = passenger_contribution <= max_allowed and passenger_contribution >= 0
+        is_negative = passenger_contribution < 0
         
         result = {
             "valid": is_valid and not is_negative,
-            "passenger_contribution": validation.passenger_contribution,
+            "passenger_contribution": passenger_contribution,
             "fair_share_per_person": fair_share_per_person,
             "maximum_allowed": max_allowed,
-            "pricing_percentage": validation.pricing_percentage,
+            "pricing_percentage": pricing_percentage,
             "is_within_limit": is_valid and not is_negative,
             "violation_message": None if (is_valid and not is_negative) else (
                 "contribution_exceeds_fair_share" if not is_valid else "contribution_cannot_be_negative"
             ),
+            "anti_profit_enforcement": {
+                "max_percentage_based_limit": pricing_percentage,
+                "absolute_max_at_100_percent": fair_share_per_person,
+                "contribution_within_limit": is_valid,
+            },
         }
         
         return result

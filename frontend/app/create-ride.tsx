@@ -285,8 +285,31 @@ export default function CreateRide() {
       setPrice(0);
       return;
     }
-    // The pricing is now handled by the memo/react state above
-  }, [routeMetrics]);
+    // Recalculate price based on total distance and occupancy
+    // The full segment-based pricing requires passenger pickup/drop data
+    // which is collected later; for now use total-pool model
+    const totalOccupants = Math.max(1, availableSeats + occPassengers.length);
+    const { distanceMeters } = routeMetrics;
+    const costPerKm = getCostPerKm(transport);
+    const distanceKm = Math.round((distanceMeters / 1000) * 100) / 100;
+    const totalCost = Math.round(distanceKm * costPerKm * 100) / 100;
+    
+    // Calculate fair share using total-pool model
+    const { fairSharePerPerson } = calculateFairShare(totalCost, totalOccupants);
+    setPrice(fairSharePerPerson); // Set price to fair share at 100%
+    
+    // Update draft with current pricing state
+    if (pricingReactMemo) {
+      updateRideDraft({
+        travelTime,
+        returnTime,
+        travelDate,
+        price,
+        pricingPercentage: 100,
+        vehicleKind: transport,
+      });
+    }
+  }, [routeMetrics, availableSeats, occPassengers.length, transport]);
 
   // Mirror the form into the module-level draft so a remount (for example
   // after the location flow) cannot wipe what the rider already entered.
@@ -557,8 +580,8 @@ export default function CreateRide() {
             <PrimaryButton title="View My Rides" icon="car" onPress={() => router.replace('/(tabs)/rides')} />
             <PrimaryButton title="Back to Home" variant="secondary" onPress={() => router.replace('/(tabs)/home')} />
           </View>
+        </View>
         </SafeAreaView>
-      </SafeAreaView>
     );
   }
 

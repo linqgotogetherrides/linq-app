@@ -279,5 +279,37 @@ BEGIN
   ) THEN
     ALTER TABLE public.rides ADD COLUMN breakdown_json jsonb DEFAULT '{}'::jsonb;
   END IF;
+
+  -- toll_amount: Toll expenses in ₹, separately itemized from vehicle operating costs
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_name = 'rides' AND column_name = 'toll_amount'
+  ) THEN
+    ALTER TABLE public.rides ADD COLUMN toll_amount numeric(12, 2) DEFAULT 0;
+  END IF;
+
+  -- parking_amount: Parking expenses in ₹, separately itemized from vehicle operating costs
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_name = 'rides' AND column_name = 'parking_amount'
+  ) THEN
+    ALTER TABLE public.rides ADD COLUMN parking_amount numeric(12, 2) DEFAULT 0;
+  END IF;
+
+  -- toll_beneficiaries: JSON array of passenger subscriptions who benefit from toll road usage
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_name = 'rides' AND column_name = 'toll_beneficiaries'
+  ) THEN
+    ALTER TABLE public.rides ADD COLUMN toll_beneficiaries jsonb DEFAULT '[]'::jsonb;
+  END IF;
+
+  -- parking_beneficiaries: JSON array of passenger subscriptions who benefit from parking location
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_name = 'rides' AND column_name = 'parking_beneficiaries'
+  ) THEN
+    ALTER TABLE public.rides ADD COLUMN parking_beneficiaries jsonb DEFAULT '[]'::jsonb;
+  END IF;
 END
 $$;

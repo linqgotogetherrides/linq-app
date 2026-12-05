@@ -250,18 +250,20 @@ ALTER TABLE public.payments ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS user_profiles_client_access ON public.user_profiles;
 CREATE POLICY user_profiles_client_access
   ON public.user_profiles
-  FOR ALL
+  FOR SELECT
   TO anon, authenticated
-  USING (true)
-  WITH CHECK (true);
+  USING (auth.uid()::text = id OR id IS NULL);
 
 DROP POLICY IF EXISTS rides_client_access ON public.rides;
 CREATE POLICY rides_client_access
   ON public.rides
   FOR ALL
   TO anon, authenticated
-  USING (true)
-  WITH CHECK (true);
+  USING (user_id = auth.uid()::text OR EXISTS (
+    SELECT 1 FROM public.ride_requests
+    WHERE ride_requests.ride_id = rides.id
+    AND ride_requests.requester_id = auth.uid()::text
+  ));
 
 -- ---------------------------------------------------------------------------
 -- A ride becomes confirmed when the owner accepts a passenger request.
