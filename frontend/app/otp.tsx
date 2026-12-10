@@ -7,6 +7,7 @@ import { PENDING_REFERRAL_KEY } from '@/src/services/referralLink';
 import { saveSession } from '@/src/services/session';
 import { userProfileExists } from '@/src/services/userProfile';
 import { signInWithPhoneNumber } from '@/src/lib/auth';
+import { signOutOAuth } from '@/src/lib/oauth';
 import { destinationAfterAuth, sanitizeNext } from '@/src/lib/authNavigation';
 import { useApp } from '@/src/context/AppContext';
 import Mission1000Banner from '@/src/components/Mission1000Banner';
@@ -16,7 +17,7 @@ import { colors, spacing, font, radius } from '@/src/theme/tokens';
 export default function Otp() {
   const router = useRouter();
   const { phone, next } = useLocalSearchParams<{ phone: string; next?: string }>();
-  const { confirmResult, setConfirmResult, setOtpVerifiedUid, showToast, fetchUserProfile } = useApp();
+  const { confirmResult, setConfirmResult, setVerifiedAuthUid, setActiveAuthProvider, showToast, fetchUserProfile } = useApp();
   const [otp, setOtp] = useState('');
   const [remaining, setRemaining] = useState(60);
   const [loading, setLoading] = useState(false);
@@ -85,8 +86,10 @@ export default function Otp() {
       const safeNext = sanitizeNext(next);
       const userCredential = await confirmResult.confirm(otp);
       const firebaseUser = userCredential.user;
+      await setActiveAuthProvider('firebase');
+      await signOutOAuth();
       // The phone is now proven. Account creation trusts this, not a URL param.
-      setOtpVerifiedUid(firebaseUser.uid);
+      setVerifiedAuthUid(firebaseUser.uid);
 
       // A referral code from the invite link (?ref=…) is carried through signup
       // and claimed after the profile row exists.

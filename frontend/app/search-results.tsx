@@ -151,7 +151,7 @@ export default function SearchResults() {
         </Pressable>
         <View style={{ flex: 1, marginLeft: spacing.sm }}>
           <Text style={styles.title}>Ride Twins</Text>
-          <Text style={styles.sub}>{params.pickup || 'Madhapur'} → {params.destination || 'Anywhere'}</Text>
+          <Text style={styles.sub}>{params.pickup || 'Pickup not selected'} → {params.destination || 'Anywhere'}</Text>
         </View>
         <Pressable style={styles.filterIcon} testID="open-filters" onPress={() => sheetRef.current?.expand()}>
           <Ionicons name="options-outline" size={20} color={colors.textPrimary} />

@@ -71,15 +71,15 @@ const VERIFICATION_OPTIONS: {
 
 export default function AccountCreation() {
   const router = useRouter();
-  // `uid` is deliberately ignored: a URL param cannot prove a phone number.
-  const { phone, next, email: oauthEmail, name: oauthName } = useLocalSearchParams<{ phone?: string; next?: string; email?: string; name?: string }>();
-  // Google/Apple signups arrive without a verified phone (no OTP step), so ask
-  // for one during account creation. Phone-OTP signups already carry `phone`.
+  // `uid` is deliberately ignored: a URL param cannot prove an identity.
+  const { phone, next, email: accountEmail, name: accountName } = useLocalSearchParams<{ phone?: string; next?: string; email?: string; name?: string }>();
+  // Email and OAuth signups arrive without a verified phone (no OTP step), so
+  // ask for one during account creation. Phone-OTP signups already carry `phone`.
   const needsPhone = !phone;
-  const { fetchUserProfile, otpVerifiedUid, setOtpVerifiedUid, setUser, showToast } = useApp();
+  const { fetchUserProfile, verifiedAuthUid, setVerifiedAuthUid, setUser, showToast } = useApp();
 
   const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1);
-  const [name, setName] = useState(oauthName || '');
+  const [name, setName] = useState(accountName || '');
   const [age, setAge] = useState('');
   const [gender, setGender] = useState<'female' | 'male' | 'other' | ''>('female');
   const [womenOnly, setWomenOnly] = useState(false);
@@ -184,14 +184,14 @@ export default function AccountCreation() {
     /** PAN keeps the identity screen in history so its back arrow returns there. */
     navigation?: 'replace' | 'push';
   } = {}) => {
-    // The uid comes from the OTP screen, which has already confirmed the phone
-    // number. The uid route param is deliberately ignored, because a crafted
+    // The uid comes from authenticated provider state. The uid route param is
+    // deliberately ignored, because a crafted
     // /account-creation?uid=... link would otherwise get an account for free.
-    const targetUid = otpVerifiedUid;
+    const targetUid = verifiedAuthUid;
     if (!targetUid) {
-      // Reached without a verified number, which should be impossible from the
-      // signup flow. Send them back rather than minting an identity.
-      showToast('Verify your phone number to finish setting up your account.');
+      // Reached without an authenticated provider identity. Send them back
+      // rather than minting an identity.
+      showToast('Sign in to finish setting up your account.');
       router.replace('/login');
       return false;
     }
@@ -208,7 +208,7 @@ export default function AccountCreation() {
         womenOnlyMode: gender === 'female' ? womenOnly : false,
         bio: bio.trim() || undefined,
         phone: normalizedPhone || undefined,
-        email: oauthEmail || undefined,
+        email: accountEmail || undefined,
         emergencyContact: emergency.trim() || undefined,
         avatarUrl: avatarUrl || undefined,
         verification: status,
@@ -225,7 +225,7 @@ export default function AccountCreation() {
         women_only_mode: gender === 'female' ? womenOnly : false,
         bio: bio.trim(),
         emergency_contact: normalizePhone(emergency) || null,
-        email: oauthEmail || null,
+        email: accountEmail || null,
         verification_status: status,
         verification_document: document,
         avatar_url: avatarUrl || null,
@@ -252,9 +252,9 @@ export default function AccountCreation() {
         showToast('Profile could not be verified. Please try again.');
         return false;
       }
-      // Google and Apple sign-in arrive here without passing the OTP screen, so
+      // Email and OAuth sign-in arrive here without passing the OTP screen, so
       // the session has to be recorded on this path too.
-      setOtpVerifiedUid(targetUid);
+      setVerifiedAuthUid(targetUid);
       await saveSession(targetUid);
       profileCreatedRef.current = true;
       if (announceSuccess) showToast('Profile created successfully!');
@@ -285,7 +285,7 @@ export default function AccountCreation() {
     if (profileCreatedRef.current) {
       setLoading(true);
       try {
-        if (otpVerifiedUid) await fetchUserProfile(otpVerifiedUid);
+        if (verifiedAuthUid) await fetchUserProfile(verifiedAuthUid);
         showToast('Profile created successfully!');
         router.replace(destinationAfterAuth(next));
       } finally {

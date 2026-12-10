@@ -1,8 +1,8 @@
 // SOS location ingestion.
 //
 // Two callers are supported:
-//   1. The running app (foreground)  -> apikey + Authorization + tracking token
-//   2. The iOS/Android background task -> apikey + Authorization + tracking token
+//   1. The running app (foreground)  -> verified provider JWT + tracking token
+//   2. The iOS/Android background task -> anon bearer + HMAC tracking token
 //
 // The tracking token is an HMAC minted at activation time and bound to the
 // incident + user + expiry. It is the reason a leaked anon key cannot be used to
@@ -18,22 +18,31 @@ import {
   optionalNumber,
   optionsResponse,
   readJsonBody,
-  requireClientAuthorization,
   requireUserId,
   supabaseAdmin,
   verifyTrackingToken,
 } from "../_shared/sos.ts";
+import { hasMatchingAnonBearer, identityMismatch } from "../_shared/authContract.ts";
+import { resolveVerifiedUserId } from "../_shared/verifiedIdentity.ts";
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return optionsResponse();
   if (req.method !== "POST") return jsonResponse({ error: "Method not allowed" }, 405);
 
   try {
-    requireClientAuthorization(req);
+    const actorId = await resolveVerifiedUserId(req);
+    // Background tasks do not carry a provider token. Their sole authorization
+    // is the signed, incident-bound, expiring tracking token checked below.
+    if (!actorId && !hasMatchingAnonBearer(req)) {
+      throw new SosError(401, "unauthorized", "A verified sign-in or valid tracking token is required");
+    }
     const body = await readJsonBody(req);
     const admin = supabaseAdmin();
 
-    const userId = requireUserId(body);
+    if (actorId && identityMismatch(body.user_id, actorId)) {
+      throw new SosError(403, "identity_mismatch", "The requested account does not match the signed-in account");
+    }
+    const userId = actorId ?? requireUserId(body);
     const sosId =
       typeof body.sos_id === "string" && body.sos_id.trim() ? body.sos_id.trim() : null;
     if (!sosId) throw new SosError(400, "sos_id_required", "sos_id is required");

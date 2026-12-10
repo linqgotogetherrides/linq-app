@@ -34,3 +34,6 @@ export const getIdToken = async (_forceRefresh = false): Promise<string | null> 
  * look like they worked.
  */
 export const supportsFirebaseIdentity = (): boolean => false;
+
+/** Web authentication is backed by the persistent Supabase OAuth session. */
+export const getAuthUserId = async (): Promise<string | null> => null;

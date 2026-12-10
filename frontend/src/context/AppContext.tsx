@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
-import { AppState, type AppStateStatus } from 'react-native';
+import { AppState, Platform, type AppStateStatus } from 'react-native';
 import type {
   AccessState,
   LocationFlowResult,
@@ -13,8 +13,10 @@ import type {
 } from '@/src/types';
 import { supabase } from '@/src/lib/supabase';
 import { ensureUserProfile } from '@/src/services/userProfile';
-import { clearSession, readSession } from '@/src/services/session';
-import { isLegacyWebSession } from '@/src/lib/authIdentity';
+import { clearSession, persistAuthProvider, readAuthProvider, readSession } from '@/src/services/session';
+import { getAuthUserId, getIdToken, signOut } from '@/src/lib/auth';
+import { signOutOAuth } from '@/src/lib/oauth';
+import { resolveSessionProvider, type ActiveAuthProvider } from '@/src/lib/authIdentity';
 import { hasActivePlan, resolvePlan } from '@/src/lib/planAccess';
 import { rideRequestService } from '@/src/services/rideRequestService';
 import { savedPlaceKey } from '@/src/lib/location/savedPlaces';
@@ -24,6 +26,8 @@ interface AppContextValue {
   setUser: (u: User | null) => void;
   isAuthed: boolean;
   setIsAuthed: (v: boolean) => void;
+  activeAuthProvider: ActiveAuthProvider;
+  setActiveAuthProvider: (provider: ActiveAuthProvider) => Promise<void>;
   /**
    * True until we have decided whether a session exists. The auth gate waits for
    * this so a returning rider is not flashed the login screen on every launch.
@@ -43,15 +47,15 @@ interface AppContextValue {
   confirmResult: any;
   setConfirmResult: (res: any) => void;
   /**
-   * The uid whose phone number was actually confirmed by a successful OTP
-   * check. Set only inside the OTP screen after confirm() resolves.
+   * The uid returned by a successful authentication provider (Firebase phone
+   * OTP or Supabase email/OAuth). Set only after the provider confirms identity.
    *
    * Account creation must not trust a `uid` route param, because a crafted
-   * /account-creation?uid=anything link would otherwise skip verification
+   * /account-creation?uid=anything link would otherwise skip authentication
    * entirely. This value cannot be supplied from a URL.
    */
-  otpVerifiedUid: string | null;
-  setOtpVerifiedUid: (uid: string | null) => void;
+  verifiedAuthUid: string | null;
+  setVerifiedAuthUid: (uid: string | null) => void;
   access: AccessState;
   useRequest: () => boolean;
   useChat: () => boolean;
@@ -163,6 +167,7 @@ const AppContext = createContext<AppContextValue | null>(null);
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isAuthed, setIsAuthed] = useState(false);
+  const [activeAuthProvider, setActiveAuthProviderState] = useState<ActiveAuthProvider>(null);
   const [booting, setBooting] = useState(true);
   const [guestMode, setGuestMode] = useState(false);
   const [loginPromptVisible, setLoginPromptVisible] = useState(false);
@@ -170,7 +175,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const userRef = React.useRef<User | null>(null);
   userRef.current = user;
   const [confirmResult, setConfirmResult] = useState<any>(null);
-  const [otpVerifiedUid, setOtpVerifiedUid] = useState<string | null>(null);
+  const [verifiedAuthUid, setVerifiedAuthUid] = useState<string | null>(null);
   const [access, setAccess] = useState<AccessState>(defaultAccess);
   const [toast, setToast] = useState<string | null>(null);
   const [locationFlowResult, setLocationFlowResult] = useState<LocationFlowResult | null>(null);
@@ -178,6 +183,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [rideRequests, setRideRequests] = useState<RideRequest[]>([]);
   const [rideNotifications, setRideNotifications] = useState<Notification[]>([]);
   const [isLoadingRideActivity, setIsLoadingRideActivity] = useState(false);
+
+  const updateActiveAuthProvider = useCallback(async (provider: ActiveAuthProvider) => {
+    setActiveAuthProviderState(provider);
+    await persistAuthProvider(provider);
+  }, []);
 
   // Any real account ends guest browsing, no matter which sign-up path set it.
   React.useEffect(() => {
@@ -200,14 +210,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const enterGuestMode = useCallback(() => {
+    void updateActiveAuthProvider('guest');
+    void signOut();
+    void signOutOAuth();
     setGuestMode(true);
     setLoginPromptVisible(false);
-  }, []);
+  }, [updateActiveAuthProvider]);
 
   const exitGuestMode = useCallback(() => {
+    void updateActiveAuthProvider(null);
     setGuestMode(false);
     setLoginPromptVisible(false);
-  }, []);
+  }, [updateActiveAuthProvider]);
 
   const promptLogin = useCallback(() => setLoginPromptVisible(true), []);
   const dismissLoginPrompt = useCallback(() => setLoginPromptVisible(false), []);
@@ -461,7 +475,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         .eq('id', uid)
         .maybeSingle();
         
-      if (error || !data) {
+      if (error) {
+        console.warn('Could not read Supabase profile:', error.message);
+        return null;
+      }
+      if (!data) {
         // No profile row. Every feature with a foreign key onto user_profiles
         // (the referral game, seat requests, notifications) would fail with a
         // bare 409, so create it now rather than leaving the rider stuck.
@@ -499,23 +517,54 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     (async () => {
       try {
-        const storedUid = await readSession();
-        if (!storedUid) return;
+        const [marker, cachedUserId] = await Promise.all([readAuthProvider(), readSession()]);
+        const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError) throw sessionError;
 
-        // The retired web phone stub minted `web-uid-<phone>` ids from
-        // unverified input. Drop those instead of restoring an identity that no
-        // server ever issued.
-        if (isLegacyWebSession(storedUid)) {
+        let supabaseUserId: string | null = null;
+        if (sessionData.session?.user?.id) {
+          const { data: verifiedData, error: verifyError } = await supabase.auth.getUser();
+          if (verifyError) {
+            // A temporary verification failure must not erase a valid cached
+            // marker or sign the rider out of either provider.
+            console.warn('Could not verify the saved Supabase session:', verifyError.message);
+            return;
+          }
+          if (verifiedData.user?.id === sessionData.session.user.id) {
+            supabaseUserId = verifiedData.user.id;
+          }
+        }
+
+        let firebaseUserId: string | null = null;
+        if (Platform.OS !== 'web') {
+          const firebaseId = await getAuthUserId();
+          if (firebaseId && await getIdToken()) firebaseUserId = firebaseId;
+        }
+
+        const provider = resolveSessionProvider({
+          marker,
+          cachedUserId,
+          firebaseUserId,
+          supabaseUserId,
+        });
+        if (!provider || !cachedUserId) {
           await clearSession();
+          setActiveAuthProviderState(null);
           return;
         }
 
-        await fetchUserProfile(storedUid);
-        if (cancelled) return;
-
-        if (!userRef.current) {
-          await clearSession();
+        // Older installs have no marker. Resolve them only when exactly one
+        // verified provider session matches the cached uid, then persist it.
+        await updateActiveAuthProvider(provider);
+        if (provider === 'firebase') {
+          try { await signOutOAuth(); } catch { /* active provider remains Firebase */ }
+        } else {
+          try { await signOut(); } catch { /* active provider remains Supabase Auth */ }
         }
+
+        const restoredUser = await fetchUserProfile(cachedUserId);
+        if (cancelled) return;
+        if (!restoredUser) await clearSession();
       } catch (error) {
         console.warn('Session restore failed:', error);
       } finally {
@@ -526,7 +575,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [fetchUserProfile]);
+  }, [fetchUserProfile, updateActiveAuthProvider]);
 
   const refreshUser = async () => {
     if (user?.id) {
@@ -610,10 +659,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   return (
     <AppContext.Provider
       value={{
-        user, setUser, isAuthed, setIsAuthed, booting,
+        user, setUser, isAuthed, setIsAuthed, activeAuthProvider,
+        setActiveAuthProvider: updateActiveAuthProvider, booting,
         guestMode, enterGuestMode, exitGuestMode,
         loginPromptVisible, promptLogin, dismissLoginPrompt,
-        confirmResult, setConfirmResult, otpVerifiedUid, setOtpVerifiedUid,
+        confirmResult, setConfirmResult, verifiedAuthUid, setVerifiedAuthUid,
         access, useRequest, useChat, upgradePlan, singleUnlock,
         toast, showToast, fetchUserProfile, refreshUser,
         saveUserLocation, saveCustomLocation, savedDismissals, dismissSavePlace, locationFlowResult, setLocationFlowResult, clearLocationFlowResult,

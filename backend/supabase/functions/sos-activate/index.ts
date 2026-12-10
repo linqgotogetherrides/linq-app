@@ -19,11 +19,11 @@ import {
   optionalString,
   optionsResponse,
   readJsonBody,
-  requireClientAuthorization,
   requireCoordinates,
-  requireUserId,
   supabaseAdmin,
 } from "../_shared/sos.ts";
+import { identityMismatch } from "../_shared/authContract.ts";
+import { resolveVerifiedUserId } from "../_shared/verifiedIdentity.ts";
 import { buildAlertMessage, describeDispatcher, dispatchContactAlert } from "../_shared/dispatch.ts";
 
 type ContactRow = {
@@ -42,11 +42,13 @@ Deno.serve(async (req) => {
   }
 
   try {
-    requireClientAuthorization(req);
+    const userId = await resolveVerifiedUserId(req);
+    if (!userId) throw new SosError(401, "unauthorized", "A verified sign-in is required");
     const body = await readJsonBody(req);
+    if (identityMismatch(body.user_id, userId)) {
+      throw new SosError(403, "identity_mismatch", "The requested account does not match the signed-in account");
+    }
     const admin = supabaseAdmin();
-
-    const userId = requireUserId(body);
 
     // -------------------------------------------------------------------
     // Cold-start resume: report the caller's current incident without

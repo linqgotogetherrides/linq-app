@@ -377,6 +377,18 @@ export async function verifyAndRecordPayment(
   }
 }
 
+/** Prevent a signed-in rider from verifying another rider's order. */
+export async function assertRazorpayOrderOwner(orderId: string, userId: string): Promise<void> {
+  const { data, error } = await supabaseAdmin()
+    .from("payments")
+    .select("user_id")
+    .eq("razorpay_order_id", orderId.trim())
+    .maybeSingle();
+  if (error) throw new PaymentError(502, "Unable to read the payment order");
+  // Use one response for absent and foreign orders to avoid order-id probing.
+  if (!data || data.user_id !== userId) throw new PaymentError(404, "Payment order not found");
+}
+
 export async function findCompletedPayment(orderId: string) {
   const collection = await razorpayRequest<RazorpayPaymentCollection>(
     `/orders/${encodeURIComponent(orderId)}/payments`,

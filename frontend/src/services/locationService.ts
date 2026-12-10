@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import * as Location from 'expo-location';
+import { isValidCoordinate } from '@/src/lib/location/coordinates';
 
 export type LocationQuality = 'excellent' | 'acceptable' | 'weak' | 'poor' | 'unknown';
 export type LocationSource = 'gps' | 'network' | 'native';
@@ -574,11 +575,26 @@ function collectBestFix(
 /** Searches OpenStreetMap/Nominatim for places matching a typed query. */
 const locationSearchCache = new Map<string, LocationSuggestion[]>();
 
-export async function searchLocations(query: string, signal?: AbortSignal): Promise<LocationSuggestion[]> {
+const HYDERABAD_SEARCH_CENTER: LocationCoordinates = { latitude: 17.385, longitude: 78.4867 };
+
+function distanceMeters(a: LocationCoordinates, b: LocationCoordinates): number {
+  const radians = Math.PI / 180;
+  const dLat = (b.latitude - a.latitude) * radians;
+  const dLon = (b.longitude - a.longitude) * radians;
+  const value = Math.sin(dLat / 2) ** 2 + Math.cos(a.latitude * radians) * Math.cos(b.latitude * radians) * Math.sin(dLon / 2) ** 2;
+  return 6_371_000 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
+}
+
+export async function searchLocations(
+  query: string,
+  signal?: AbortSignal,
+  origin: LocationCoordinates = HYDERABAD_SEARCH_CENTER
+): Promise<LocationSuggestion[]> {
   const normalizedQuery = query.trim();
   if (normalizedQuery.length < 3) return [];
+  if (!isValidCoordinate(origin)) throw new Error('Invalid search origin coordinates');
 
-  const cacheKey = normalizedQuery.toLowerCase();
+  const cacheKey = `${normalizedQuery.toLowerCase()}:${origin.latitude.toFixed(3)},${origin.longitude.toFixed(3)}`;
   const cached = locationSearchCache.get(cacheKey);
   if (cached) return cached;
 
@@ -588,6 +604,7 @@ export async function searchLocations(query: string, signal?: AbortSignal): Prom
     'namedetails=1',
     'accept-language=en',
     'limit=6',
+    `viewbox=${origin.longitude - 0.35},${origin.latitude + 0.25},${origin.longitude + 0.35},${origin.latitude - 0.25}`,
     `q=${encodeURIComponent(normalizedQuery)}`,
   ].join('&');
   const controller = new AbortController();
@@ -657,7 +674,7 @@ export async function searchLocations(query: string, signal?: AbortSignal): Prom
     const longitude = Number(place.lon);
     const fullAddress = place.display_name?.trim();
 
-    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || !fullAddress) {
+    if (!isValidCoordinate({ latitude, longitude }) || !fullAddress) {
       return [];
     }
 
@@ -690,6 +707,8 @@ export async function searchLocations(query: string, signal?: AbortSignal): Prom
       coordinates: { latitude, longitude },
     }];
   });
+  // Bias toward nearby matches while retaining distant legitimate matches.
+  results.sort((a, b) => distanceMeters(origin, a.coordinates) - distanceMeters(origin, b.coordinates));
   locationSearchCache.set(cacheKey, results);
   return results;
 }
@@ -701,14 +720,7 @@ export async function reverseGeocodeLocation(
   coordinates: LocationCoordinates,
   signal?: AbortSignal
 ): Promise<LocationSuggestion> {
-  if (
-    !Number.isFinite(coordinates.latitude) ||
-    !Number.isFinite(coordinates.longitude) ||
-    coordinates.latitude < -90 ||
-    coordinates.latitude > 90 ||
-    coordinates.longitude < -180 ||
-    coordinates.longitude > 180
-  ) {
+  if (!isValidCoordinate(coordinates)) {
     throw new Error('Invalid map coordinates');
   }
 

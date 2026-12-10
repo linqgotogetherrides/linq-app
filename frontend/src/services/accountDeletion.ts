@@ -16,9 +16,8 @@ export async function deleteAccount(userId: string): Promise<DeleteAccountResult
   if (!userId) return { ok: false, message: 'You are not signed in.' };
 
   try {
-    // Only the apikey is set explicitly; the Authorization bearer is supplied by
-    // the Supabase client's accessToken callback (a Firebase ID token). Setting
-    // Authorization to the anon key here would overwrite that token.
+    // Only the project apikey is set explicitly; the Authorization bearer is
+    // supplied by the active-provider token callback (Firebase or Supabase).
     const key = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '';
     const { data, error } = await supabaseFunctions.functions.invoke('account-deletion', {
       body: { user_id: userId },

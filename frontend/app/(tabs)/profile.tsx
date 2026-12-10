@@ -56,7 +56,7 @@ const sections: { title: string; rows: Row[] }[] = [
 
 export default function Profile() {
   const router = useRouter();
-  const { user, setUser, setIsAuthed } = useApp();
+  const { user, setUser, setIsAuthed, setActiveAuthProvider } = useApp();
   const { balance, refresh: refreshWallet } = useWallet();
 
   useFocusEffect(
@@ -93,6 +93,7 @@ export default function Profile() {
     // Without this the stored uid survives and the auth gate would let the
     // next launch straight back in as a signed-out rider.
     await clearSession();
+    await setActiveAuthProvider(null);
     setUser(null);
     setIsAuthed(false);
     router.replace('/onboarding');

@@ -70,23 +70,20 @@ export default function RideCard({ ride, onRequest }: Props) {
     }
   };
 
-  const matchScoreVal = ride.matchScore;
-  const matchVariant = matchScoreVal != null && matchScoreVal >= 75
+  const matchVariant = ride.matchType === 'exact'
     ? 'exact'
-    : matchScoreVal != null && matchScoreVal >= 40
+    : ride.matchType === 'nearby'
       ? 'nearby'
       : 'default';
   // The user asked to stop quoting a match number and show the routes instead,
   // so the wording is qualitative; the numeric score is still available on the
   // details screen where the map explains it.
   const matchLabel =
-    matchScoreVal == null
-      ? 'ROUTE SHOWN'
-      : matchScoreVal >= 75
-        ? 'ROUTES ALMOST ALIGNED'
-        : matchScoreVal >= 40
-          ? 'ROUTES PARTLY OVERLAP'
-          : 'DIFFERENT ROUTE';
+    ride.matchType === 'exact'
+      ? 'ROUTES ALMOST ALIGNED'
+      : ride.matchType === 'nearby'
+        ? 'ROUTES PARTLY OVERLAP'
+        : 'ROUTE SHOWN';
   // Transport is described, never guessed. A rider with no vehicle is labelled
   // as such; the previous tag claimed they were walking or taking a bus, which
   // was invented, and it also mapped a cab onto 'AUTO'.
@@ -135,6 +132,9 @@ export default function RideCard({ ride, onRequest }: Props) {
               ) : null}
               <Text style={styles.meta}> {creatorMeta}</Text>
             </View>
+          ) : null}
+          {ride.creator.bio?.trim() ? (
+            <Text style={styles.bio} numberOfLines={2}>{ride.creator.bio.trim()}</Text>
           ) : null}
         </View>
         {showPrice ? (
@@ -240,6 +240,7 @@ const styles = StyleSheet.create({
   typeText: { fontSize: 9, fontWeight: font.weight.medium, letterSpacing: 0.5 },
   metaRow: { flexDirection: 'row', alignItems: 'center', marginTop: 2 },
   meta: { fontSize: font.size.sm, color: colors.textSecondary },
+  bio: { marginTop: 3, fontSize: font.size.xs, color: colors.textSecondary },
   price: { fontSize: font.size.xl, color: colors.primary, fontWeight: font.weight.medium },
   priceLabel: { fontSize: 9, color: colors.textTertiary, letterSpacing: 0.5 },
 

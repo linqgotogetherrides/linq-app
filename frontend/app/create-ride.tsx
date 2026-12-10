@@ -26,6 +26,7 @@ import {
   isTimeBeforeNow,
   toIsoDate,
 } from '@/src/lib/rideSchedule';
+import { canAddBookingPassenger } from '@/src/lib/bookingLimit';
 import SavePlaceSheet from '@/src/components/SavePlaceSheet';
 import { useRouteMetrics } from '@/src/hooks/useRouteMetrics';
 import type { SavedLocation } from '@/src/types';
@@ -277,6 +278,10 @@ export default function CreateRide() {
           copy[passengerModal.idx] = { ...copy[passengerModal.idx], name: p.name, sub: label, data: p };
           return copy;
         }
+        if (!canAddBookingPassenger(list.length)) {
+          showToast('A booking can include at most two passengers');
+          return list;
+        }
         return [...list, { name: p.name, sub: label, data: p }];
       });
     } else {
@@ -296,7 +301,7 @@ export default function CreateRide() {
   const removeOccPassenger = (idx: number) => setOccPassengers((p) => p.filter((_, i) => i !== idx));
 
   const addSeat = () => {
-    if (passengers.length >= 6) return;
+    if (!canAddBookingPassenger(passengers.length)) return;
     setPassengers((p) => [...p, { name: `Passenger ${p.length + 1}`, sub: 'Tap to add details' }]);
   };
 

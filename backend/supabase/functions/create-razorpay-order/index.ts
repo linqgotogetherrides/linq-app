@@ -4,8 +4,10 @@ import {
   errorResponse,
   jsonResponse,
   optionsResponse,
-  requireClientAuthorization,
+  PaymentError,
 } from "../_shared/razorpay.ts";
+import { identityMismatch } from "../_shared/authContract.ts";
+import { resolveVerifiedUserId } from "../_shared/verifiedIdentity.ts";
 
 serve(async (req) => {
   if (req.method === "OPTIONS") return optionsResponse();
@@ -14,15 +16,18 @@ serve(async (req) => {
   }
 
   try {
-    requireClientAuthorization(req);
-
+    const actorId = await resolveVerifiedUserId(req);
+    if (!actorId) throw new PaymentError(401, "A verified sign-in is required");
     const body = await req.json();
+    if (identityMismatch(body?.user_id, actorId)) {
+      throw new PaymentError(403, "The requested account does not match the signed-in account");
+    }
     const order = await createRazorpayOrder({
       amount: Number(body?.amount),
       currency: typeof body?.currency === "string" ? body.currency : "INR",
       receipt: typeof body?.receipt === "string" ? body.receipt : "",
       plan: typeof body?.plan === "string" ? body.plan : undefined,
-      userId: typeof body?.user_id === "string" ? body.user_id : undefined,
+      userId: actorId,
     });
 
     return jsonResponse(order);

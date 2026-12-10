@@ -27,11 +27,11 @@ import {
   optionalString,
   optionsResponse,
   readJsonBody,
-  requireClientAuthorization,
   requireString,
-  requireUserId,
   supabaseAdmin,
 } from "../_shared/sos.ts";
+import { identityMismatch } from "../_shared/authContract.ts";
+import { resolveVerifiedUserId } from "../_shared/verifiedIdentity.ts";
 
 const CAPTURE_MODES = new Set(["foreground", "foreground_interactive", "background_native"]);
 const KINDS = new Set(["photo", "audio"]);
@@ -71,12 +71,15 @@ Deno.serve(async (req) => {
   if (req.method !== "POST") return jsonResponse({ error: "Method not allowed" }, 405);
 
   try {
-    requireClientAuthorization(req);
+    const actorId = await resolveVerifiedUserId(req);
+    if (!actorId) throw new SosError(401, "unauthorized", "A verified sign-in is required");
     const body = await readJsonBody(req);
+    if (identityMismatch(body.user_id, actorId)) {
+      throw new SosError(403, "identity_mismatch", "The requested actor does not match the signed-in account");
+    }
     const admin = supabaseAdmin();
 
     const action = requireString(body, "action", { maxLength: 24 });
-    const actorId = requireUserId(body);
     const sosId = requireString(body, "sos_id", { maxLength: 64 });
 
     const incident = await assertCanAccess(admin, sosId, actorId);

@@ -29,3 +29,4 @@ export declare function getIdToken(forceRefresh?: boolean): Promise<string | nul
  * and refuse with an explanation rather than proceed unauthenticated.
  */
 export declare function supportsFirebaseIdentity(): boolean;
+export declare function getAuthUserId(): Promise<string | null>;

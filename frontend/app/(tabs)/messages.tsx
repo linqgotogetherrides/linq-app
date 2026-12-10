@@ -1,9 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+﻿import React, { useCallback, useState } from 'react';
 import { View, Text, StyleSheet, TextInput, Pressable, FlatList } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import { useApp } from '@/src/context/AppContext';
 import EmptyState from '@/src/components/EmptyState';
 import GuestPrompt from '@/src/components/GuestPrompt';
@@ -35,9 +35,11 @@ export default function Messages() {
     }
   }, [user?.id]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
 
   if (!user) {
     return (
@@ -77,7 +79,7 @@ export default function Messages() {
 
       <View style={styles.freeCard}>
         <View style={{ flex: 1 }}>
-          <Text style={styles.freeText}>Free chats: <Text style={{ color: colors.primary }}>{access.freeChatsRemaining} remaining</Text> · {2 - access.freeChatsRemaining}/2 used</Text>
+          <Text style={styles.freeText}>Free chats: <Text style={{ color: colors.primary }}>{access.freeChatsRemaining} remaining</Text> Â· {2 - access.freeChatsRemaining}/2 used</Text>
           <View style={styles.progressTrack}><View style={[styles.progressFill, { width: `${(access.freeChatsRemaining / 2) * 100}%` }]} /></View>
         </View>
         <Pressable style={styles.upgradeBtn} testID="upgrade-chats" onPress={() => router.push('/pricing')}>
@@ -104,7 +106,7 @@ export default function Messages() {
       ) : convos.length === 0 ? (
         <EmptyState
           icon="chatbubbles-outline"
-          title={loading ? 'Loading conversations…' : 'No conversations yet'}
+          title={loading ? 'Loading conversationsâ€¦' : 'No conversations yet'}
           subtitle={
             loading
               ? 'One moment.'
@@ -189,3 +191,4 @@ const styles = StyleSheet.create({
   lastMsg: { fontSize: font.size.sm, color: colors.textSecondary, marginTop: 2 },
   route: { fontSize: font.size.xs, color: colors.primary, marginTop: 2 },
 });
+

@@ -13,7 +13,7 @@ import { colors, spacing, font, radius } from '@/src/theme/tokens';
 
 export default function Settings() {
   const router = useRouter();
-  const { showToast, user, setUser, setIsAuthed } = useApp();
+  const { showToast, user, setUser, setIsAuthed, setActiveAuthProvider } = useApp();
   const [push, setPush] = useState(true);
   const [email, setEmail] = useState(false);
   const [darkMode, setDarkMode] = useState(false);
@@ -42,6 +42,7 @@ export default function Settings() {
     } catch (e) {
       console.log('Sign-out during deletion failed:', e);
     }
+    await setActiveAuthProvider(null);
     setUser(null);
     setIsAuthed(false);
     showToast('Your account has been deleted.');

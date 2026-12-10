@@ -1,9 +1,10 @@
 import { supabase } from '@/src/lib/supabase';
 import { ensureUserProfile } from '@/src/services/userProfile';
 import { formatTravelDate, toIsoDate } from '@/src/lib/rideSchedule';
-import { fetchOSRMRoute, Coordinates } from '@/src/lib/routing/osrm';
+import { fetchOSRMRoute, fetchOSRMRouteThrough, Coordinates, OSRMRouteResponse } from '@/src/lib/routing/osrm';
 import { haversineDistanceKm } from '@/src/lib/routing/routeGeometry';
-import { scoreRideMatch, parseTimeToMinutes } from '@/src/lib/routing/routeScoring';
+import { matchRoadAwareJourneys } from '@/src/lib/routing/roadAwareMatcher';
+import { expandedRouteCandidateBounds } from '@/src/lib/routing/routeCandidateBounds';
 import { LocationCoordinates } from '@/src/services/locationService';
 import { Ride, RideHistoryEntry, RideStatus, RideType, User, VehicleKind } from '@/src/types';
 
@@ -215,6 +216,103 @@ function getCoordsForRidePlace(place: {
   return null;
 }
 
+async function applyRoadAwareMatching(
+  rides: Ride[],
+  userPickup: Coordinates,
+  userDrop: Coordinates,
+  knownUserRoute?: OSRMRouteResponse,
+): Promise<Ride[]> {
+  const userRoute = knownUserRoute ?? await fetchOSRMRoute(userPickup, userDrop);
+  if (userRoute.source !== 'road') throw new Error('Road routing is unavailable for this search. Please retry.');
+
+  const results: { ride: Ride; detourPercent: number; detourSeconds: number }[] = [];
+  let nextRideIndex = 0;
+  const matchCandidates = async () => {
+    while (nextRideIndex < rides.length) {
+      const ride = rides[nextRideIndex++];
+      const candidatePickup = getCoordsForRidePlace(ride.pickup);
+      const candidateDrop = getCoordsForRidePlace(ride.destination);
+      if (!candidatePickup || !candidateDrop) continue;
+      try {
+        const match = await matchRoadAwareJourneys(
+          { id: 'requester', pickup: userPickup, drop: userDrop },
+          { id: ride.id, pickup: candidatePickup, drop: candidateDrop },
+          fetchOSRMRouteThrough,
+        );
+        if (match.status === 'NO_MATCH') continue;
+        const overlapPercent = Math.round(match.compatibility.mutualOverlapRatio * 100);
+        const sharedDistanceKm = Math.round(
+          Math.min(match.journeyA.roadDistanceMeters, match.journeyB.roadDistanceMeters) *
+            match.compatibility.mutualOverlapRatio / 100,
+        ) / 10;
+        results.push({
+          ride: {
+            ...ride,
+            matchScore: overlapPercent,
+            matchType: match.status === 'FULL_MATCH' ? 'exact' : 'nearby',
+            sharedDistanceKm,
+            matchExplanation: match.reason[0],
+            userRouteGeometry: userRoute.geometry,
+            driverRouteGeometry: match.sharedJourney.geometry,
+          },
+          detourPercent: match.detour.extraRoadDistancePercent ?? Number.POSITIVE_INFINITY,
+          detourSeconds: match.detour.extraDrivingTimeSeconds,
+        });
+      } catch (error) {
+        console.warn(`Road-aware matching failed for ride ${ride.id}:`, error);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(3, rides.length) }, () => matchCandidates()));
+
+  return results
+    .filter((result): result is NonNullable<typeof result> => result !== null)
+    .sort((a, b) => a.detourPercent - b.detourPercent || a.detourSeconds - b.detourSeconds)
+    .map((result) => result.ride);
+}
+
+async function retrieveRouteCandidateRows(args: Record<string, unknown>): Promise<DbRow[]> {
+  const pageSize = 500;
+  const rows: DbRow[] = [];
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await supabase
+      .rpc('find_route_bbox_candidate_rides', args)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: true })
+      .range(offset, offset + pageSize - 1);
+    if (error) throw new Error(error.message);
+    const page = (data ?? []) as DbRow[];
+    rows.push(...page);
+    if (page.length < pageSize) return rows;
+  }
+}
+
+function routeCandidateMatchesFilters(ride: Ride, query: SearchQuery, verifyWomenEligibility = true): boolean {
+  if (ride.status !== 'active' && ride.status !== 'confirmed') return false;
+  if (query.excludeUserId && ride.creator.id === query.excludeUserId) return false;
+  if (query.type && ride.type !== query.type) return false;
+  if ((query.seatsNeeded ?? 1) > ride.seatsAvailable) return false;
+  if (verifyWomenEligibility && (query.womenOnly || ride.womenOnly) && ride.creator.gender !== 'female') return false;
+
+  const requestedDate = toNullableDate(query.date);
+  if (requestedDate && ride.type !== 'daily' && ride.dateISO && ride.dateISO !== requestedDate) return false;
+  const requestedDays = dayLabelsToIndexes(query.days);
+  if (requestedDays && ride.type === 'daily' && ride.days?.length &&
+    !ride.days.some((day) => requestedDays.includes(DAY_NAMES.findIndex((name) => name === day)))) return false;
+  return true;
+}
+
+function mapRouteCandidateRow(row: DbRow): Ride {
+  const ride = mapRideRow(row);
+  return {
+    ...ride,
+    creator: {
+      ...ride.creator,
+      id: asString(row.user_id),
+    },
+  };
+}
+
 /**
  * Rides created in this session live in `createdRides` until the next fetch
  * returns them from the database, so they are merged in to avoid the rider's
@@ -273,6 +371,51 @@ function toNullableDate(value?: string | null): string | null {
 
 export const rideService = {
   async getRides(query: SearchQuery = {}): Promise<Ride[]> {
+    if (query.pickupCoordinates && query.destinationCoordinates) {
+      const userPickup: Coordinates = {
+        latitude: query.pickupCoordinates.latitude,
+        longitude: query.pickupCoordinates.longitude,
+      };
+      const userDrop: Coordinates = {
+        latitude: query.destinationCoordinates.latitude,
+        longitude: query.destinationCoordinates.longitude,
+      };
+      const userRoute = await fetchOSRMRoute(userPickup, userDrop);
+      if (userRoute.source !== 'road') throw new Error('Road routing is unavailable for this search. Please retry.');
+
+      const bounds = expandedRouteCandidateBounds(userRoute.geometry, query.radiusMeters ?? 5000);
+      let databaseCandidates: Ride[];
+      try {
+        const rows = await retrieveRouteCandidateRows({
+          p_min_latitude: bounds.minLatitude,
+          p_max_latitude: bounds.maxLatitude,
+          p_min_longitude: bounds.minLongitude,
+          p_max_longitude: bounds.maxLongitude,
+          p_travel_date: toNullableDate(query.date),
+          p_selected_days: dayLabelsToIndexes(query.days),
+          p_seats_needed: query.seatsNeeded ?? 1,
+          p_women_only: Boolean(query.womenOnly),
+          p_exclude_user_id: query.excludeUserId ?? null,
+          p_ride_type: query.type ?? null,
+        });
+        if (rows.length) {
+          databaseCandidates = rows.map(mapRouteCandidateRow);
+        } else {
+          // Keep the previous local candidate fallback when the spatial search is empty.
+          databaseCandidates = await loadDbRides(false);
+        }
+      } catch (error) {
+        console.warn('Route bounding-box candidate retrieval failed; using the existing ride-list fallback:', error);
+        databaseCandidates = await loadDbRides(false);
+      }
+
+      const candidates = mergeRides(
+        databaseCandidates.filter((ride) => routeCandidateMatchesFilters(ride, query, false)),
+        createdRides.filter((ride) => routeCandidateMatchesFilters(ride, query)),
+      );
+      return applyRoadAwareMatching(candidates, userPickup, userDrop, userRoute);
+    }
+
     const databaseRides = await loadDbRides(false);
     let rides = mergeRides(databaseRides, createdRides);
 
@@ -314,129 +457,6 @@ export const rideService = {
         })
         .sort((a, b) => (a.distanceKm ?? Number.POSITIVE_INFINITY) - (b.distanceKm ?? Number.POSITIVE_INFINITY));
       return rides;
-    }
-
-    if (query.pickupCoordinates && query.destinationCoordinates) {
-      const userPickup: Coordinates = {
-        latitude: query.pickupCoordinates.latitude,
-        longitude: query.pickupCoordinates.longitude,
-      };
-      const userDrop: Coordinates = {
-        latitude: query.destinationCoordinates.latitude,
-        longitude: query.destinationCoordinates.longitude,
-      };
-
-      // 1. Try High-Performance PostGIS Corridor RPC
-      try {
-        const { data: rpcMatches, error: rpcErr } = await supabase.rpc('find_pooling_matches', {
-          p_pickup_lon: userPickup.longitude,
-          p_pickup_lat: userPickup.latitude,
-          p_dropoff_lon: userDrop.longitude,
-          p_dropoff_lat: userDrop.latitude,
-          p_travel_time: toSupabaseTime(query.time),
-          p_travel_date: toNullableDate(query.date),
-          p_selected_days: dayLabelsToIndexes(query.days),
-          p_seats_needed: query.seatsNeeded ?? 1,
-          p_women_only: Boolean(query.womenOnly),
-          p_max_deviation_meters: query.radiusMeters ?? 5000,
-          p_exclude_user_id: query.excludeUserId,
-        });
-
-        if (!rpcErr && Array.isArray(rpcMatches) && rpcMatches.length > 0) {
-          const userRoute = await fetchOSRMRoute(userPickup, userDrop);
-          return (rpcMatches as DbRow[]).map((row: DbRow): Ride => ({
-            id: asString(row.ride_id),
-            creator: {
-              id: asString(row.user_id),
-              name: asString(row.creator_name, 'Rider'),
-              phone: normalizePhone(row.creator_phone),
-              gender: (row.creator_gender as any) || undefined,
-              avatarUrl: normalizeAvatar(row.creator_avatar_url),
-              rating: row.creator_rating != null ? asNumber(row.creator_rating) : undefined,
-              trips: row.creator_total_trips != null ? asNumber(row.creator_total_trips) : undefined,
-              verification: row.creator_verification_status === 'verified' ? 'verified' : 'not_verified',
-            },
-            type: (asString(row.ride_type, 'daily') as RideType),
-            pickup: {
-              label: asString(row.pickup_address),
-              address: asString(row.pickup_address),
-              latitude: asNumber(row.pickup_lat),
-              longitude: asNumber(row.pickup_lon),
-            },
-            destination: {
-              label: asString(row.dropoff_address),
-              address: asString(row.dropoff_address),
-              latitude: asNumber(row.dropoff_lat),
-              longitude: asNumber(row.dropoff_lon),
-            },
-            date: formatTravelDate(asString(row.travel_date)) || undefined,
-            dateISO: toIsoDate(asString(row.travel_date)),
-            time: displayTime(row.travel_time),
-            returnTime: displayTime(row.return_time),
-            days: indexesToDayLabels(row.selected_days),
-            pricePerSeat: asNumber(row.price_per_seat),
-            seatsTotal: asNumber(row.available_seats) + asNumber(row.occupied_seats, 1),
-            seatsAvailable: asNumber(row.available_seats),
-            vehicle: row.vehicle_kind
-              ? {
-                  id: asString(row.ride_id),
-                  kind: row.vehicle_kind as VehicleKind,
-                  model: asString(row.vehicle_model) || undefined,
-                  numberPlate: asString(row.vehicle_plate),
-                  seats: asNumber(row.available_seats) + asNumber(row.occupied_seats, 1),
-                }
-              : undefined,
-            womenOnly: Boolean(row.women_only),
-            status: asString(row.status, 'active') as RideStatus,
-            co2Saved: row.co2_saved_kg != null ? asNumber(row.co2_saved_kg) : undefined,
-            distanceKm: row.total_distance_meters != null ? asNumber(row.total_distance_meters) / 1000 : undefined,
-            matchScore: asNumber(row.match_score),
-            matchType: (asString(row.match_type, 'other') as 'exact' | 'nearby' | 'other'),
-            sharedDistanceKm: asNumber(row.shared_distance_km),
-            matchExplanation: asString(row.match_explanation),
-            userRouteGeometry: userRoute.geometry,
-          }));
-        }
-      } catch (err) {
-        console.warn('find_pooling_matches RPC call failed, falling back to local scoring:', err);
-      }
-
-      // 2. Fallback to local scoring if RPC is unavailable or returns 0
-      const userRoute = await fetchOSRMRoute(userPickup, userDrop);
-      const scoredPromises: Promise<Ride | null>[] = rides.map(async (ride) => {
-        const candidatePickup = getCoordsForRidePlace(ride.pickup);
-        const candidateDrop = getCoordsForRidePlace(ride.destination);
-        if (!candidatePickup || !candidateDrop) return null;
-
-        const candidateRoute = await fetchOSRMRoute(candidatePickup, candidateDrop);
-        const score = scoreRideMatch({
-          userPickup,
-          userDrop,
-          userRoute: userRoute.geometry,
-          userTimeMinutes: parseTimeToMinutes(query.time),
-          candidatePickup,
-          candidateDrop,
-          candidateRoute: candidateRoute.geometry,
-          candidateTimeMinutes: parseTimeToMinutes(ride.time),
-        });
-
-        return {
-          ...ride,
-          matchScore: score.finalScore,
-          matchType: score.matchType,
-          sharedDistanceKm: score.sharedDistanceKm,
-          matchExplanation: score.matchExplanation,
-          userRouteGeometry: userRoute.geometry,
-          driverRouteGeometry: candidateRoute.geometry,
-        };
-      });
-
-      const scoredRides = (await Promise.all(scoredPromises)).filter(
-        (ride): ride is Ride => ride !== null
-      );
-      if (scoredRides.length > 0) {
-        rides = scoredRides.sort((a, b) => (b.matchScore ?? 0) - (a.matchScore ?? 0));
-      }
     }
 
     return rides;

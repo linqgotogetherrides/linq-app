@@ -4,8 +4,8 @@
 // it is (a) the HMAC tracking token, (b) server-side ownership checks, and
 // (c) the service-role key which never leaves the server.
 //
-// Every call sends the apikey and a matching Authorization bearer, which is the
-// same guard the existing Razorpay functions use.
+// Foreground calls carry the active Firebase or Supabase Auth token. The
+// sos-location background task has a separate anon-key plus HMAC-token contract.
 
 import { supabaseFunctions } from '@/src/lib/supabase';
 import type {
@@ -36,8 +36,7 @@ export class SosApiError extends Error {
 }
 
 // The apikey identifies the project; the client's accessToken callback supplies
-// the Firebase ID token as the Authorization bearer. Setting Authorization here
-// would overwrite that token with the public anon key and defeat verification.
+// the active provider's token. Do not overwrite Authorization with the anon key.
 function apikeyHeader(): Record<string, string> {
   const key = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '';
   return {

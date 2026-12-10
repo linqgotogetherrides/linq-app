@@ -10,6 +10,7 @@ import {
 import { WebView } from 'react-native-webview';
 import { Ionicons } from '@expo/vector-icons';
 import type { LocationCoordinates } from '@/src/services/locationService';
+import { coordinateFromLatLon, isValidCoordinate } from '@/src/lib/location/coordinates';
 import { colors, radius, shadow, spacing } from '@/src/theme/tokens';
 
 interface Props {
@@ -33,15 +34,7 @@ const DEFAULT_CENTER: LocationCoordinates = {
 };
 
 function validCoordinate(coordinate?: LocationCoordinates | null): LocationCoordinates {
-  if (
-    coordinate &&
-    Number.isFinite(coordinate.latitude) &&
-    Number.isFinite(coordinate.longitude) &&
-    coordinate.latitude >= -90 &&
-    coordinate.latitude <= 90 &&
-    coordinate.longitude >= -180 &&
-    coordinate.longitude <= 180
-  ) {
+  if (isValidCoordinate(coordinate)) {
     return coordinate;
   }
   return DEFAULT_CENTER;
@@ -208,16 +201,12 @@ export default function LocationSelectionMap({
     }
     if (
       (message.type !== 'linq-map-center' && message.type !== 'linq-map-tap') ||
-      !Number.isFinite(message.latitude) ||
-      !Number.isFinite(message.longitude)
+      !isValidCoordinate(message)
     ) {
       return;
     }
 
-    const next = {
-      latitude: message.latitude,
-      longitude: message.longitude,
-    };
+    const next = coordinateFromLatLon(message.latitude, message.longitude);
     lastCenterRef.current = next;
     // A tap is an explicit choice; a pan is only exploratory.
     if (message.type === 'linq-map-tap') {

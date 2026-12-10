@@ -13,21 +13,14 @@ import {
 } from 'react-native';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import { useApp } from '@/src/context/AppContext';
+import { supabaseFunctions } from '@/src/lib/supabase';
 
 const SUPABASE_URL = (process.env.EXPO_PUBLIC_SUPABASE_URL || '').replace(/\/$/, '');
-const SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '';
+const SUPABASE_API_KEY = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '';
 const FUNCTIONS_URL = `${SUPABASE_URL}/functions/v1`;
-const CREATE_ORDER_URL = `${FUNCTIONS_URL}/create-razorpay-order`;
-const VERIFY_PAYMENT_URL = `${FUNCTIONS_URL}/verify-razorpay-payment`;
 const RAZORPAY_CALLBACK_URL = `${FUNCTIONS_URL}/razorpay-callback`;
 const RAZORPAY_KEY_ID = process.env.EXPO_PUBLIC_RAZORPAY_KEY_ID || '';
 const CHECKOUT_SCRIPT = 'https://checkout.razorpay.com/v1/checkout.js';
-
-const FUNCTION_HEADERS = {
-  'Content-Type': 'application/json',
-  apikey: SUPABASE_ANON_KEY,
-  Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-};
 
 type RazorpayOrder = {
   order_id: string;
@@ -157,16 +150,8 @@ const NATIVE_CHECKOUT_HTML = `<!DOCTYPE html>
 </body>
 </html>`;
 
-async function readJson(response: Response) {
-  try {
-    return await response.json();
-  } catch {
-    return {};
-  }
-}
-
 function requireSupabaseConfig() {
-  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+  if (!SUPABASE_URL || !SUPABASE_API_KEY) {
     throw new Error('Supabase payment functions are not configured');
   }
 }
@@ -235,10 +220,8 @@ export default function RazorpayCheckoutButton({
       throw new Error('Payment amount must be at least 100 paise');
     }
 
-    const response = await fetch(CREATE_ORDER_URL, {
-      method: 'POST',
-      headers: FUNCTION_HEADERS,
-      body: JSON.stringify({
+    const { data, error } = await supabaseFunctions.functions.invoke('create-razorpay-order', {
+      body: {
         amount: amountPaise,
         currency,
         receipt: `${receipt}-${Date.now()}`.slice(0, 100),
@@ -246,11 +229,10 @@ export default function RazorpayCheckoutButton({
         // Required by milestone-gated plans (game_annual) so the backend can
         // verify the unlock instead of trusting the client.
         user_id: user?.id ?? undefined,
-      }),
+      },
     });
-    const data = await readJson(response);
-    if (!response.ok || !data.order_id) {
-      throw new Error(data.error || data.detail || 'Unable to create payment order');
+    if (error || !data?.order_id) {
+      throw new Error(error?.message || 'Unable to create payment order');
     }
     if (data.key_id && data.key_id !== RAZORPAY_KEY_ID) {
       throw new Error('Razorpay key configuration mismatch. Update the frontend key and Supabase secrets.');
@@ -260,14 +242,11 @@ export default function RazorpayCheckoutButton({
 
   const verifyPayment = useCallback(async (payment: RazorpayPayment) => {
     requireSupabaseConfig();
-    const response = await fetch(VERIFY_PAYMENT_URL, {
-      method: 'POST',
-      headers: FUNCTION_HEADERS,
-      body: JSON.stringify(payment),
+    const { data, error } = await supabaseFunctions.functions.invoke('verify-razorpay-payment', {
+      body: payment,
     });
-    const data = await readJson(response);
-    if (!response.ok || data.verified !== true) {
-      throw new Error(data.error || data.detail || 'Payment verification failed');
+    if (error || data?.verified !== true) {
+      throw new Error(error?.message || 'Payment verification failed');
     }
   }, []);
 

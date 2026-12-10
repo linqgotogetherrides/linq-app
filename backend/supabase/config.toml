@@ -31,6 +31,31 @@ verify_jwt = false
 [functions.sos-upload]
 verify_jwt = false
 
+# These handlers verify Firebase or Supabase Auth tokens themselves. Gateway
+# JWT verification is disabled so Firebase tokens and SOS background requests
+# can reach the handlers; each handler fails closed unless its own contract is
+# satisfied. This local config does not update hosted function settings.
+[functions.account-deletion]
+verify_jwt = false
+
+[functions.wallet-credit]
+verify_jwt = false
+
+[functions.sos-activate]
+verify_jwt = false
+
+[functions.sos-end]
+verify_jwt = false
+
+[functions.sos-evidence]
+verify_jwt = false
+
+[functions.sos-admin]
+verify_jwt = false
+
+[functions.sos-location]
+verify_jwt = false
+
 [functions.create-razorpay-order]
 verify_jwt = false
 

@@ -17,6 +17,46 @@ export interface OSRMRouteResponse {
   source: OSRMRouteSource;
 }
 
+function validateRoute(points: Coordinates[]): void {
+  if (points.length < 2 || points.some((point) =>
+    !Number.isFinite(point.latitude) || !Number.isFinite(point.longitude) ||
+    Math.abs(point.latitude) > 90 || Math.abs(point.longitude) > 180
+  )) throw new Error('A road route requires at least two valid coordinates');
+}
+
+/** Fetches an actual OSRM road route through an ordered list of stops. */
+export async function fetchOSRMRouteThrough(points: Coordinates[]): Promise<OSRMRouteResponse> {
+  validateRoute(points);
+  const cacheKey = points.map((point) => `${point.latitude.toFixed(4)},${point.longitude.toFixed(4)}`).join(';');
+  const cached = routeCache.get(cacheKey);
+  if (cached?.source === 'road') return cached;
+
+  const coordinates = points.map((point) => `${point.longitude},${point.latitude}`).join(';');
+  const url = `https://router.project-osrm.org/route/v1/driving/${coordinates}?overview=full&geometries=geojson&steps=false`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) throw new Error(`OSRM API error: ${response.status}`);
+    const data = await response.json();
+    const route = data?.code === 'Ok' && data.routes?.[0];
+    if (!route || !Number.isFinite(route.distance) || !Number.isFinite(route.duration) ||
+      route.geometry?.type !== 'LineString' || !Array.isArray(route.geometry.coordinates) || route.geometry.coordinates.length < 2) {
+      throw new Error('OSRM did not return valid road route geometry');
+    }
+    const result: OSRMRouteResponse = {
+      distance: route.distance,
+      duration: route.duration,
+      geometry: route.geometry,
+      source: 'road',
+    };
+    routeCache.set(cacheKey, result);
+    return result;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 // In-memory cache for OSRM routes to avoid repeated network calls
 const routeCache = new Map<string, OSRMRouteResponse>();
 
@@ -69,37 +109,8 @@ export async function fetchOSRMRoute(
   origin: Coordinates,
   destination: Coordinates
 ): Promise<OSRMRouteResponse> {
-  const cacheKey = `${origin.latitude.toFixed(4)},${origin.longitude.toFixed(4)};${destination.latitude.toFixed(4)},${destination.longitude.toFixed(4)}`;
-
-  if (routeCache.has(cacheKey)) {
-    return routeCache.get(cacheKey)!;
-  }
-
-  const url = `https://router.project-osrm.org/route/v1/driving/${origin.longitude},${origin.latitude};${destination.longitude},${destination.latitude}?overview=full&geometries=geojson`;
-
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10_000);
-    try {
-      const response = await fetch(url, { signal: controller.signal });
-      if (!response.ok) {
-        throw new Error(`OSRM API error: ${response.status}`);
-      }
-      const data = await response.json();
-      if (data.routes && data.routes.length > 0) {
-        const route = data.routes[0];
-        const result: OSRMRouteResponse = {
-          distance: route.distance,
-          duration: route.duration,
-          geometry: route.geometry,
-          source: 'road',
-        };
-        routeCache.set(cacheKey, result);
-        return result;
-      }
-    } finally {
-      clearTimeout(timeout);
-    }
+    return await fetchOSRMRouteThrough([origin, destination]);
   } catch (err) {
     console.warn('OSRM request failed or timed out, using fallback route geometry:', err);
   }

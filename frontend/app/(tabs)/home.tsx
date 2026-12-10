@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, Pressable, Image } from 'react-native';
+import BottomSheet, { BottomSheetBackdrop, BottomSheetView, type BottomSheetBackdropProps } from '@gorhom/bottom-sheet';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import GuestPrompt from '@/src/components/GuestPrompt';
 import { Ionicons } from '@expo/vector-icons';
@@ -17,8 +18,10 @@ import SosActiveBanner from '@/src/components/sos/SosActiveBanner';
 import { useSos } from '@/src/context/SosContext';
 import { rideService } from '@/src/services/rideService';
 import SavePlaceSheet from '@/src/components/SavePlaceSheet';
+import RideLocationPicker from '@/src/components/RideLocationPicker';
 import { DUPLICATE_LOCATION_MESSAGE, isSameLocation } from '@/src/lib/location/duplicateGuard';
 import { isScheduleInPast } from '@/src/lib/rideSchedule';
+import { greetingForLocalTime } from '@/src/lib/localGreeting';
 import { Ride, RideType, SavedLocation } from '@/src/types';
 import { colors, spacing, font, radius, shadow } from '@/src/theme/tokens';
 
@@ -50,6 +53,8 @@ export default function Home() {
   );
   const [pendingSave, setPendingSave] = useState<SavedLocation | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [locationSelectorField, setLocationSelectorField] = useState<'pickup' | 'drop' | null>(null);
+  const locationSheetRef = React.useRef<BottomSheet>(null);
 
   const pickup = pickupLocation?.address || '';
   const destination = dropLocation?.address || '';
@@ -98,6 +103,9 @@ export default function Home() {
       setNearbyRides([]);
       return;
     }
+    // Avoid a second nearby-rides request after GPS arrives: wait for the
+    // validated fix when the rider has not selected a pickup yet.
+    if (!pickupCoordinates && isLocating) return;
     const requestId = ++nearbyRequestIdRef.current;
     (async () => {
       const origin = pickupCoordinates || (currentLocation
@@ -116,31 +124,19 @@ export default function Home() {
       });
       if (requestId === nearbyRequestIdRef.current) setNearbyRides(data);
     })();
-  }, [currentLocation, mode, pickupCoordinates, user, user?.id]);
+  }, [currentLocation, isLocating, mode, pickupCoordinates, user, user?.id]);
 
   // Modals
   const [timePicker, setTimePicker] = useState<null | 'travel' | 'return'>(null);
   const [datePicker, setDatePicker] = useState(false);
 
   const openLocationSelector = (field: 'pickup' | 'drop') => {
-    // The selector is told the opposite end so it can reject duplicates and
-    // hide that place from its quick selects.
-    const opponent = field === 'pickup' ? dropLocation : pickupLocation;
-    router.push({
-      pathname: '/ride-location-flow',
-      params: {
-        source: 'home',
-        field,
-        ...(opponent
-          ? {
-              opponentAddress: opponent.address,
-              opponentLatitude: opponent.latitude.toString(),
-              opponentLongitude: opponent.longitude.toString(),
-            }
-          : {}),
-      },
-    });
+    setLocationSelectorField(field);
   };
+
+  const renderLocationSheetBackdrop = (props: BottomSheetBackdropProps) => (
+    <BottomSheetBackdrop {...props} disappearsOnIndex={-1} appearsOnIndex={0} pressBehavior="close" />
+  );
 
   const toggleDay = (i: number) => {
     setPresetIdx(-1);
@@ -294,7 +290,7 @@ export default function Home() {
         {/* Top Header */}
         <View style={styles.header}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.greeting}>Good morning, {user?.name || 'Guest'} 👋</Text>
+            <Text style={styles.greeting}>{greetingForLocalTime()}, {user?.name?.trim() || 'Guest'} 👋</Text>
             <Pressable style={styles.locationRow} testID="location-selector" onPress={() => openLocationSelector('pickup')}>
               <Ionicons name="location" size={14} color={colors.primary} />
               <Text style={styles.location} numberOfLines={1}>{pickup || 'Choose pickup location'}</Text>
@@ -575,6 +571,37 @@ export default function Home() {
         onDismiss={() => setPendingSave(null)}
       />
 
+      <BottomSheet
+        ref={locationSheetRef}
+        index={locationSelectorField ? 0 : -1}
+        snapPoints={['92%']}
+        enableDynamicSizing={false}
+        enablePanDownToClose
+        keyboardBehavior="interactive"
+        keyboardBlurBehavior="restore"
+        android_keyboardInputMode="adjustResize"
+        backdropComponent={renderLocationSheetBackdrop}
+        onClose={() => setLocationSelectorField(null)}
+        backgroundStyle={styles.locationSheetBackground}
+        handleIndicatorStyle={styles.locationSheetHandle}
+      >
+        <BottomSheetView style={styles.locationSheetContent}>
+          {locationSelectorField && (
+            <RideLocationPicker
+              key={locationSelectorField}
+              field={locationSelectorField}
+              source="home"
+              embedded
+              opponentLocation={locationSelectorField === 'pickup' ? dropLocation : pickupLocation}
+              onClose={() => {
+                locationSheetRef.current?.close();
+                setLocationSelectorField(null);
+              }}
+            />
+          )}
+        </BottomSheetView>
+      </BottomSheet>
+
       {/* Time Modals */}
       <TimePickerModal
         visible={timePicker !== null}
@@ -596,6 +623,9 @@ export default function Home() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.surfaceSecondary },
+  locationSheetBackground: { backgroundColor: colors.background },
+  locationSheetHandle: { backgroundColor: colors.border },
+  locationSheetContent: { flex: 1 },
   guestLockOverlay: { ...StyleSheet.absoluteFillObject, zIndex: 10 },
   guestBanner: { flexDirection: 'row', alignItems: 'center', gap: 6, marginHorizontal: spacing.xl, marginTop: spacing.sm, backgroundColor: colors.primaryLight, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
   guestBannerText: { flex: 1, fontSize: font.size.xs, color: colors.textPrimary },

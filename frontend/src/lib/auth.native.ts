@@ -41,3 +41,12 @@ export const getIdToken = async (forceRefresh = false): Promise<string | null> =
 
 /** Native is the build where Firebase actually issues tokens. */
 export const supportsFirebaseIdentity = (): boolean => true;
+
+/** Firebase persists phone credentials; expose its verified user for restoration. */
+export const getAuthUserId = async (): Promise<string | null> => {
+  try {
+    return getAuth().currentUser?.uid ?? null;
+  } catch {
+    return null;
+  }
+};

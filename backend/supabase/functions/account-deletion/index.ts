@@ -21,11 +21,11 @@ import {
   jsonResponse,
   optionsResponse,
   readJsonBody,
-  requireClientAuthorization,
-  requireUserId,
   SosError,
   supabaseAdmin,
 } from "../_shared/sos.ts";
+import { identityMismatch } from "../_shared/authContract.ts";
+import { resolveVerifiedUserId } from "../_shared/verifiedIdentity.ts";
 
 /** Collects every file path under a Storage prefix, one folder deep. */
 async function listEvidencePaths(
@@ -65,9 +65,12 @@ Deno.serve(async (req) => {
   }
 
   try {
-    requireClientAuthorization(req);
+    const userId = await resolveVerifiedUserId(req);
+    if (!userId) throw new SosError(401, "unauthorized", "A verified sign-in is required");
     const body = await readJsonBody(req);
-    const userId = requireUserId(body);
+    if (identityMismatch(body.user_id, userId)) {
+      throw new SosError(403, "identity_mismatch", "The requested account does not match the signed-in account");
+    }
 
     const db = supabaseAdmin();
 

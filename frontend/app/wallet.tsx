@@ -46,9 +46,8 @@ export default function Wallet() {
                 }
                 try {
                   const { supabaseFunctions } = await import('@/src/lib/supabase');
-                  // Only apikey here: the client's accessToken callback provides
-                  // the Authorization bearer (Firebase ID token). Overwriting it
-                  // with the anon key would prevent the function identifying us.
+                  // Only apikey here: the client callback supplies the active
+                  // provider token. Do not overwrite it with the public anon key.
                   const key = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '';
                   const { error } = await supabaseFunctions.functions.invoke('wallet-credit', {
                     body: { user_id: user.id, razorpay_payment_id: paymentId },

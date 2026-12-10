@@ -1,14 +1,16 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { View, Text, StyleSheet, TextInput, Pressable, KeyboardAvoidingView, Platform, ScrollView, Image } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Link, useLocalSearchParams, useRouter } from 'expo-router';
 import { sanitizeNext, destinationAfterAuth } from '@/src/lib/authNavigation';
 import { useApp } from '@/src/context/AppContext';
-import { signInWithPhoneNumber } from '../src/lib/auth';
+import { signInWithPhoneNumber, signOut } from '../src/lib/auth';
 import { signInWithProvider } from '../src/lib/oauth';
+import { supabase } from '@/src/lib/supabase';
 import { ensureUserProfile, saveProfile, userProfileExists } from '../src/services/userProfile';
 import { saveSession } from '../src/services/session';
+import { loginWithEmail } from '@/src/lib/emailAuth';
 import LinqLogo from '@/src/components/LinqLogo';
 import Mission1000Banner from '@/src/components/Mission1000Banner';
 import PrimaryButton from '@/src/components/PrimaryButton';
@@ -17,15 +19,62 @@ import { colors, spacing, font, radius } from '@/src/theme/tokens';
 export default function Login() {
   const router = useRouter();
   // The page the gate turned away from, carried through the whole flow.
-  const { next } = useLocalSearchParams<{ next?: string }>();
+  const { next, oauthComplete } = useLocalSearchParams<{ next?: string; oauthComplete?: string }>();
   const safeNext = sanitizeNext(next);
-  const { setConfirmResult, showToast, fetchUserProfile, setOtpVerifiedUid, enterGuestMode } = useApp();
+  const { setConfirmResult, showToast, fetchUserProfile, setVerifiedAuthUid, setActiveAuthProvider, enterGuestMode } = useApp();
   const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const oauthCallbackProcessed = useRef(false);
   const valid = phone.replace(/\D/g, '').length >= 10;
   // Phone OTP requires Firebase, which only ships in the native build. Web must
   // never fall back to an unverified stub (see src/lib/auth.web.ts).
   const isWeb = Platform.OS === 'web';
+  const isWebDevelopment = isWeb && __DEV__;
+
+  const finishOAuthLogin = async (user: NonNullable<Awaited<ReturnType<typeof signInWithProvider>>>) => {
+    await setActiveAuthProvider('supabase');
+    try { await signOut(); } catch { /* token selection remains bound to Supabase Auth */ }
+    setVerifiedAuthUid(user.id);
+    const isReturningRider = await userProfileExists(user.id);
+    if (isReturningRider) {
+      await saveSession(user.id);
+      if (user.email) await saveProfile({ userId: user.id, fields: { email: user.email } });
+      await fetchUserProfile(user.id);
+      showToast('Welcome back!');
+      router.replace(destinationAfterAuth(next));
+    } else {
+      router.push({
+        pathname: '/account-creation',
+        params: {
+          ...(safeNext ? { next: safeNext } : {}),
+          ...(user.email ? { email: user.email } : {}),
+          ...(user.user_metadata?.full_name || user.user_metadata?.name
+            ? { name: user.user_metadata.full_name || user.user_metadata.name }
+            : {}),
+        },
+      });
+    }
+  };
+
+  // The browser callback establishes Supabase's session, then returns here so
+  // this same rider/profile path handles both web and native authentication.
+  useEffect(() => {
+    if (!isWeb || oauthComplete !== '1' || oauthCallbackProcessed.current) return;
+    oauthCallbackProcessed.current = true;
+    router.replace({ pathname: '/login', params: safeNext ? { next: safeNext } : {} });
+    setLoading(true);
+    void supabase.auth.getSession().then(async ({ data, error }) => {
+      if (error) throw error;
+      if (!data.session?.user) throw new Error('Sign-in session was not found. Please try again.');
+      await finishOAuthLogin(data.session.user);
+    }).catch((error: unknown) => {
+      showToast(error instanceof Error ? error.message : 'Could not complete Google sign-in');
+    }).finally(() => {
+      setLoading(false);
+    });
+  }, [isWeb, oauthComplete]);
 
   const handleSkip = () => {
     enterGuestMode();
@@ -33,6 +82,10 @@ export default function Login() {
   };
 
   const handleWebTestLogin = async (overridePhone?: string, overrideName?: string) => {
+    if (!isWebDevelopment) {
+      showToast('Test sign-in is available only in development.');
+      return;
+    }
     const rawDigits = (overridePhone || phone).replace(/\D/g, '');
     if (rawDigits.length < 10) {
       showToast('Enter a 10-digit mobile number to sign in');
@@ -48,7 +101,7 @@ export default function Login() {
           ? overridePhone === '9876543210'
             ? 'Arjun (Driver)'
             : 'Priya (Passenger)'
-          : `User ${cleanPhone.slice(-4)}`);
+          : 'Rider');
 
       await ensureUserProfile({
         userId: testUid,
@@ -58,6 +111,11 @@ export default function Login() {
           'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=160&q=80',
       });
 
+      await setActiveAuthProvider('web-test');
+      try {
+        await signOut();
+        await supabase.auth.signOut();
+      } catch { /* test mode remains tokenless even if a stale session cannot be cleared */ }
       await saveSession(testUid);
       await fetchUserProfile(testUid);
       showToast(`Welcome back, ${name}!`);
@@ -71,8 +129,12 @@ export default function Login() {
 
   const handleLogin = async () => {
     if (!valid) return;
-    if (isWeb) {
+    if (isWebDevelopment) {
       await handleWebTestLogin();
+      return;
+    }
+    if (isWeb) {
+      showToast('Phone sign-in is not available on the web. Use Google instead.');
       return;
     }
     try {
@@ -90,35 +152,38 @@ export default function Login() {
     }
   };
 
+  const handleEmailLogin = async () => {
+    if (!/^\S+@\S+\.\S+$/.test(email.trim()) || !password) {
+      showToast('Enter a valid email address and password.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const { data, error } = await loginWithEmail(email, password);
+      if (error) throw error;
+      if (!data.user) throw new Error('Sign-in did not return an account. Please try again.');
+      await setActiveAuthProvider('supabase');
+      try { await signOut(); } catch { /* token selection remains bound to Supabase Auth */ }
+      setVerifiedAuthUid(data.user.id);
+      const returning = await userProfileExists(data.user.id);
+      if (returning) {
+        await saveSession(data.user.id);
+        await fetchUserProfile(data.user.id);
+        router.replace(destinationAfterAuth(next));
+      } else {
+        router.push({ pathname: '/account-creation', params: { ...(safeNext ? { next: safeNext } : {}), email: data.user.email || email.trim() } });
+      }
+    } catch (e: any) {
+      showToast(e?.message || 'Could not sign in with email.');
+    } finally { setLoading(false); }
+  };
+
   const handleOAuth = async (provider: 'google' | 'apple') => {
     try {
       setLoading(true);
-      const user = await signInWithProvider(provider);
+      const user = await signInWithProvider(provider, safeNext);
       if (!user) return; // Rider cancelled the browser.
-      // account-creation trusts this uid instead of a URL param.
-      setOtpVerifiedUid(user.id);
-      const isReturningRider = await userProfileExists(user.id);
-      if (isReturningRider) {
-        await saveSession(user.id);
-        // Backfill the email for Google users whose profile predates email capture.
-        if (user.email) {
-          await saveProfile({ userId: user.id, fields: { email: user.email } });
-        }
-        await fetchUserProfile(user.id);
-        showToast('Welcome back!');
-        router.replace(destinationAfterAuth(next));
-      } else {
-        router.push({
-          pathname: '/account-creation',
-          params: {
-            ...(safeNext ? { next: safeNext } : {}),
-            ...(user.email ? { email: user.email } : {}),
-            ...(user.user_metadata?.full_name || user.user_metadata?.name
-              ? { name: user.user_metadata.full_name || user.user_metadata.name }
-              : {}),
-          },
-        });
-      }
+      await finishOAuthLogin(user);
     } catch (e: any) {
       showToast(e.message || `Could not sign in with ${provider === 'google' ? 'Google' : 'Apple'}`);
     } finally {
@@ -142,7 +207,7 @@ export default function Login() {
           </View>
 
           <View style={{ flex: 1, justifyContent: 'center', paddingVertical: spacing['2xl'] }}>
-            {isWeb ? (
+            {isWebDevelopment ? (
               <View style={styles.card} testID="web-auth-login">
                 <View style={styles.noticeHeader}>
                   <Ionicons name="laptop-outline" size={22} color={colors.primary} />
@@ -197,6 +262,11 @@ export default function Login() {
                   </Pressable>
                 </View>
               </View>
+            ) : isWeb ? (
+              <View style={styles.card} testID="web-auth-login">
+                <Text style={styles.title}>Sign in to LinQ</Text>
+                <Text style={styles.noticeText}>Use Google to securely sign in to your account.</Text>
+              </View>
             ) : (
               <>
                 <Image 
@@ -234,6 +304,36 @@ export default function Login() {
               </>
             )}
 
+            <View style={styles.emailCard} testID="email-auth-section">
+              <Text style={styles.title}>Continue with email</Text>
+              <TextInput
+                testID="email-input"
+                value={email}
+                onChangeText={setEmail}
+                placeholder="Email address"
+                placeholderTextColor={colors.textTertiary}
+                autoCapitalize="none"
+                autoComplete="email"
+                keyboardType="email-address"
+                style={styles.emailInput}
+              />
+              <TextInput
+                testID="password-input"
+                value={password}
+                onChangeText={setPassword}
+                placeholder="Password"
+                placeholderTextColor={colors.textTertiary}
+                secureTextEntry
+                autoComplete="current-password"
+                style={styles.emailInput}
+              />
+              <PrimaryButton title={loading ? 'Signing in…' : 'Sign in'} disabled={loading || !email.trim() || !password} onPress={() => void handleEmailLogin()} testID="email-login-button" />
+              <View style={styles.emailLinks}>
+                <Link href={{ pathname: '/register', params: safeNext ? { next: safeNext } : {} }} style={styles.emailLink}>Create account</Link>
+                <Link href={{ pathname: '/forgot-password', params: safeNext ? { next: safeNext } : {} }} style={styles.emailLink}>Forgot password?</Link>
+              </View>
+            </View>
+
             <View style={{ height: spacing.lg }} />
 
             <Pressable style={styles.socialBtn} testID="continue-google" disabled={loading} onPress={() => handleOAuth('google')}>
@@ -260,6 +360,10 @@ const styles = StyleSheet.create({
   top: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   skip: { fontSize: font.size.base, color: colors.primary, fontWeight: font.weight.medium },
   card: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.lg, padding: spacing.lg, backgroundColor: colors.surface },
+  emailCard: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.lg, padding: spacing.lg, backgroundColor: colors.surface, marginTop: spacing.md, gap: spacing.sm },
+  emailInput: { height: 48, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, color: colors.textPrimary, backgroundColor: colors.surfaceSecondary, fontSize: font.size.base },
+  emailLinks: { flexDirection: 'row', justifyContent: 'space-between', marginTop: spacing.xs },
+  emailLink: { color: colors.primary, fontSize: font.size.sm, paddingVertical: spacing.xs },
   title: { fontSize: font.size.base, color: colors.textSecondary, marginBottom: spacing.md },
   noticeHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.sm },
   noticeTitle: { flex: 1, fontSize: font.size.base, color: colors.textPrimary, fontWeight: font.weight.medium },

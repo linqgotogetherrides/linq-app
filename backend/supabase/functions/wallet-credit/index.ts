@@ -8,6 +8,8 @@
 // Razorpay success callback to mint money.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.38.4";
+import { identityMismatch } from "../_shared/authContract.ts";
+import { resolveVerifiedUserId } from "../_shared/verifiedIdentity.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -43,26 +45,21 @@ function json(data: unknown, status = 200) {
   });
 }
 
-function requireAuth(req: Request) {
-  const authorization = req.headers.get("Authorization")?.trim() ?? "";
-  const apiKey = req.headers.get("apikey")?.trim() ?? "";
-  if (!authorization || !apiKey || authorization !== `Bearer ${apiKey}`) {
-    throw new WalletError(401, "Authentication required");
-  }
-}
-
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders });
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
 
   try {
-    requireAuth(req);
+    const actorId = await resolveVerifiedUserId(req);
+    if (!actorId) throw new WalletError(401, "A verified sign-in is required");
     const body = await req.json().catch(() => null);
     if (!body || typeof body !== "object") throw new WalletError(400, "JSON body required");
 
-    const userId = typeof body.user_id === "string" ? body.user_id.trim() : "";
+    if (identityMismatch(body.user_id, actorId)) {
+      throw new WalletError(403, "Payment belongs to another user");
+    }
+    const userId = actorId;
     const paymentId = typeof body.razorpay_payment_id === "string" ? body.razorpay_payment_id.trim() : "";
-    if (!userId) throw new WalletError(400, "user_id is required");
     if (!paymentId) throw new WalletError(400, "razorpay_payment_id is required");
 
     const db = admin();

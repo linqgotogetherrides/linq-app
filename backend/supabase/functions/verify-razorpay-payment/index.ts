@@ -3,9 +3,11 @@ import {
   errorResponse,
   jsonResponse,
   optionsResponse,
-  requireClientAuthorization,
+  PaymentError,
+  assertRazorpayOrderOwner,
   verifyAndRecordPayment,
 } from "../_shared/razorpay.ts";
+import { resolveVerifiedUserId } from "../_shared/verifiedIdentity.ts";
 
 serve(async (req) => {
   if (req.method === "OPTIONS") return optionsResponse();
@@ -14,11 +16,13 @@ serve(async (req) => {
   }
 
   try {
-    requireClientAuthorization(req);
-
+    const actorId = await resolveVerifiedUserId(req);
+    if (!actorId) throw new PaymentError(401, "A verified sign-in is required");
     const body = await req.json();
+    const orderId = typeof body?.razorpay_order_id === "string" ? body.razorpay_order_id : "";
+    await assertRazorpayOrderOwner(orderId, actorId);
     await verifyAndRecordPayment(
-      typeof body?.razorpay_order_id === "string" ? body.razorpay_order_id : "",
+      orderId,
       typeof body?.razorpay_payment_id === "string" ? body.razorpay_payment_id : "",
       typeof body?.razorpay_signature === "string" ? body.razorpay_signature : "",
     );

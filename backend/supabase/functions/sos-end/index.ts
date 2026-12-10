@@ -15,11 +15,11 @@ import {
   optionalString,
   optionsResponse,
   readJsonBody,
-  requireClientAuthorization,
   requireString,
-  requireUserId,
   supabaseAdmin,
 } from "../_shared/sos.ts";
+import { identityMismatch } from "../_shared/authContract.ts";
+import { resolveVerifiedUserId } from "../_shared/verifiedIdentity.ts";
 import { dispatchContactAlert } from "../_shared/dispatch.ts";
 
 Deno.serve(async (req) => {
@@ -27,11 +27,14 @@ Deno.serve(async (req) => {
   if (req.method !== "POST") return jsonResponse({ error: "Method not allowed" }, 405);
 
   try {
-    requireClientAuthorization(req);
+    const actorId = await resolveVerifiedUserId(req);
+    if (!actorId) throw new SosError(401, "unauthorized", "A verified sign-in is required");
     const body = await readJsonBody(req);
+    if (identityMismatch(body.actor_id, actorId)) {
+      throw new SosError(403, "identity_mismatch", "The requested actor does not match the signed-in account");
+    }
     const admin = supabaseAdmin();
 
-    const actorId = requireUserId(body, "actor_id");
     const sosId = requireString(body, "sos_id", { maxLength: 64 });
     const status = requireString(body, "status", { maxLength: 16 }).toUpperCase();
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+﻿import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -177,7 +177,7 @@ export default function Chat() {
     try {
       const res = await rideService.completeRideTrip(ride.id, user.id);
       if (res.ok) {
-        showToast('Ride completed successfully! ₹5 credited.');
+        showToast('Ride completed successfully! â‚¹5 credited.');
         setRide((prev) => (prev ? { ...prev, status: 'completed' } : null));
         setReviewModalVisible(true);
       } else {
@@ -195,7 +195,7 @@ export default function Chat() {
       const clean = thread.otherPhone.replace(/^\+91/, '').replace(/\D/g, '');
       Linking.openURL(`tel:+91${clean}`);
     } else {
-      showToast('Unlock contact details (₹9 fee or active plan) to call directly.');
+      showToast('Unlock contact details (â‚¹9 fee or active plan) to call directly.');
     }
   };
 
@@ -296,7 +296,7 @@ export default function Chat() {
       </View>
 
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         style={{ flex: 1 }}
         keyboardVerticalOffset={0}
       >
@@ -449,7 +449,7 @@ export default function Chat() {
                 </Text>
               </View>
               <Text style={styles.connectionCardDesc}>
-                Pay the ₹9 connection fee (or free with an active plan) to reveal verified
+                Pay the â‚¹9 connection fee (or free with an active plan) to reveal verified
                 phone numbers, direct calls, and WhatsApp chat.
               </Text>
 
@@ -478,7 +478,7 @@ export default function Chat() {
                       <ActivityIndicator color={colors.textInverse} size="small" />
                     ) : (
                       <Text style={styles.unlockBtnText}>
-                        Pay ₹9 with Wallet (Bal: ₹{balance})
+                        Pay â‚¹9 with Wallet (Bal: â‚¹{balance})
                       </Text>
                     )}
                   </Pressable>
@@ -488,12 +488,12 @@ export default function Chat() {
                     receipt={`conn_${conversationId.slice(0, 8)}`}
                     plan="connection_fee"
                     title="Unlock Contact Details"
-                    description="₹9 Connection Fee for LinQ Ride"
+                    description="â‚¹9 Connection Fee for LinQ Ride"
                     onSuccess={(p) => handleUnlockContact(p.razorpay_payment_id)}
                     style={styles.unlockBtn}
                   >
                     <Text style={styles.unlockBtnText}>
-                      Pay ₹9 Connection Fee (UPI/Cards)
+                      Pay â‚¹9 Connection Fee (UPI/Cards)
                     </Text>
                   </RazorpayCheckoutButton>
                 )}
@@ -529,7 +529,7 @@ export default function Chat() {
 
           {/* Messages list */}
           {loading ? (
-            <Text style={styles.systemText}>Loading conversation…</Text>
+            <Text style={styles.systemText}>Loading conversationâ€¦</Text>
           ) : error ? (
             <Text style={styles.systemText}>{error}</Text>
           ) : messages.length === 0 ? (
@@ -569,7 +569,7 @@ export default function Chat() {
             value={text}
             onChangeText={setText}
             placeholder={
-              thread?.otherName ? `Message ${thread.otherName}…` : 'Message…'
+              thread?.otherName ? `Message ${thread.otherName}â€¦` : 'Messageâ€¦'
             }
             placeholderTextColor={colors.textTertiary}
             style={styles.input}
@@ -1009,3 +1009,4 @@ const styles = StyleSheet.create({
   },
   settingDivider: { height: 1, backgroundColor: colors.divider, marginVertical: spacing.sm },
 });
+

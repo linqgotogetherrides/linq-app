@@ -83,13 +83,13 @@ export async function saveProfile(params: {
   return error ? { ok: false, error: error.message } : { ok: true };
 }
 
-/** True when a row already exists for this rider. */
+/** True when a row exists. Database/network failures reject and remain distinct. */
 export async function userProfileExists(userId: string): Promise<boolean> {
   const { data, error } = await supabase
     .from('user_profiles')
     .select('id')
     .eq('id', userId)
     .maybeSingle();
-  if (error) return false;
+  if (error) throw new Error(`Could not check rider profile: ${error.message}`);
   return Boolean(data);
 }

@@ -1,6 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-import { isLegacyWebSession } from '@/src/lib/authIdentity';
+import {
+  isLegacyWebSession,
+  setActiveAuthProvider,
+  type ActiveAuthProvider,
+  type AuthProvider,
+} from '@/src/lib/authIdentity';
 
 /**
  * Remembers who is signed in.
@@ -17,6 +22,31 @@ import { isLegacyWebSession } from '@/src/lib/authIdentity';
  */
 
 const SESSION_KEY = 'linq.session.uid';
+const PROVIDER_KEY = 'linq.session.provider';
+
+export async function readAuthProvider(): Promise<AuthProvider | null> {
+  try {
+    const value = await AsyncStorage.getItem(PROVIDER_KEY);
+    return value === 'firebase' || value === 'supabase' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Persist a real provider selection, or keep guest/test identities ephemeral. */
+export async function persistAuthProvider(provider: ActiveAuthProvider): Promise<void> {
+  setActiveAuthProvider(provider);
+  try {
+    if (provider === 'firebase' || provider === 'supabase') {
+      await AsyncStorage.setItem(PROVIDER_KEY, provider);
+    } else {
+      await AsyncStorage.removeItem(PROVIDER_KEY);
+      await AsyncStorage.removeItem(SESSION_KEY);
+    }
+  } catch {
+    // The in-memory selection remains authoritative until the next launch.
+  }
+}
 
 export async function saveSession(userId: string): Promise<void> {
   if (isLegacyWebSession(userId)) {
@@ -40,8 +70,9 @@ export async function readSession(): Promise<string | null> {
 }
 
 export async function clearSession(): Promise<void> {
+  setActiveAuthProvider(null);
   try {
-    await AsyncStorage.removeItem(SESSION_KEY);
+    await AsyncStorage.multiRemove([SESSION_KEY, PROVIDER_KEY]);
   } catch {
     // Nothing to do; the next successful sign-in overwrites it.
   }
