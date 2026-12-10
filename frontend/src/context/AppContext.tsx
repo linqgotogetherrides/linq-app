@@ -13,7 +13,7 @@ import type {
 } from '@/src/types';
 import { supabase } from '@/src/lib/supabase';
 import { ensureUserProfile } from '@/src/services/userProfile';
-import { clearSession, persistAuthProvider, readAuthProvider, readSession } from '@/src/services/session';
+import { clearGuestMode, clearSession, persistAuthProvider, readAuthProvider, readSession, readGuestMode, saveGuestMode } from '@/src/services/session';
 import { getAuthUserId, getIdToken, signOut } from '@/src/lib/auth';
 import { signOutOAuth } from '@/src/lib/oauth';
 import { resolveSessionProvider, type ActiveAuthProvider } from '@/src/lib/authIdentity';
@@ -193,6 +193,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     if (!user) return;
     setGuestMode(false);
+    void clearGuestMode();
     setLoginPromptVisible(false);
   }, [user]);
 
@@ -209,16 +210,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setTimeout(() => setToast(null), 2200);
   }, []);
 
-  const enterGuestMode = useCallback(() => {
-    void updateActiveAuthProvider('guest');
-    void signOut();
-    void signOutOAuth();
+  const enterGuestMode = useCallback(async () => {
+    await Promise.allSettled([signOut(), signOutOAuth()]);
+    await clearSession();
+    await updateActiveAuthProvider('guest');
+    await saveGuestMode();
+    setUser(null);
+    setIsAuthed(false);
+    setVerifiedAuthUid(null);
     setGuestMode(true);
     setLoginPromptVisible(false);
   }, [updateActiveAuthProvider]);
 
   const exitGuestMode = useCallback(() => {
     void updateActiveAuthProvider(null);
+    void clearGuestMode();
     setGuestMode(false);
     setLoginPromptVisible(false);
   }, [updateActiveAuthProvider]);
@@ -550,6 +556,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (!provider || !cachedUserId) {
           await clearSession();
           setActiveAuthProviderState(null);
+          const wasGuest = await readGuestMode();
+          if (cancelled) return;
+          setGuestMode(wasGuest);
           return;
         }
 

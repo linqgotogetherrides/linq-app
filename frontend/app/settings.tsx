@@ -9,11 +9,12 @@ import { useApp } from '@/src/context/AppContext';
 import { deleteAccount } from '@/src/services/accountDeletion';
 import { signOut } from '@/src/lib/auth';
 import { signOutOAuth } from '@/src/lib/oauth';
+import { clearGuestMode } from '@/src/services/session';
 import { colors, spacing, font, radius } from '@/src/theme/tokens';
 
 export default function Settings() {
   const router = useRouter();
-  const { showToast, user, setUser, setIsAuthed, setActiveAuthProvider } = useApp();
+  const { showToast, user, setUser, setIsAuthed, setVerifiedAuthUid, setActiveAuthProvider } = useApp();
   const [push, setPush] = useState(true);
   const [email, setEmail] = useState(false);
   const [darkMode, setDarkMode] = useState(false);
@@ -36,15 +37,17 @@ export default function Settings() {
     }
     // The server row is gone; clear the provider sessions and local identity so
     // the app cannot re-enter the deleted account.
-    try {
-      await signOut();
-      await signOutOAuth();
-    } catch (e) {
-      console.log('Sign-out during deletion failed:', e);
-    }
+    const signOutResults = await Promise.allSettled([signOut(), signOutOAuth()]);
+    signOutResults.forEach((entry, index) => {
+      if (entry.status === 'rejected') {
+        console.warn(index === 0 ? 'Firebase sign-out after deletion failed:' : 'Supabase sign-out after deletion failed:', entry.reason);
+      }
+    });
     await setActiveAuthProvider(null);
+    await clearGuestMode();
     setUser(null);
     setIsAuthed(false);
+    setVerifiedAuthUid(null);
     showToast('Your account has been deleted.');
     router.replace('/onboarding');
   };

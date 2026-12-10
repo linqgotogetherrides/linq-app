@@ -116,6 +116,19 @@ export default function Home() {
             timestamp: currentLocation.timestamp,
           }
         : undefined);
+      if (
+        !origin ||
+        !Number.isFinite(origin.latitude) ||
+        !Number.isFinite(origin.longitude) ||
+        origin.latitude < -90 ||
+        origin.latitude > 90 ||
+        origin.longitude < -180 ||
+        origin.longitude > 180
+      ) {
+        if (requestId === nearbyRequestIdRef.current) setNearbyRides([]);
+        return;
+      }
+
       const data = await rideService.getRides({
         type: mode,
         pickupCoordinates: origin,

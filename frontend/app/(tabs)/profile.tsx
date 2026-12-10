@@ -8,6 +8,7 @@ import { useApp } from '@/src/context/AppContext';
 import { useWallet } from '@/src/context/WalletContext';
 import { signOut } from '@/src/lib/auth';
 import { signOutOAuth } from '@/src/lib/oauth';
+import { clearGuestMode } from '@/src/services/session';
 import { clearSession } from '@/src/services/session';
 import GuestPrompt from '@/src/components/GuestPrompt';
 import NotificationButton from '@/src/components/NotificationButton';
@@ -56,7 +57,7 @@ const sections: { title: string; rows: Row[] }[] = [
 
 export default function Profile() {
   const router = useRouter();
-  const { user, setUser, setIsAuthed, setActiveAuthProvider } = useApp();
+  const { user, setUser, setIsAuthed, setVerifiedAuthUid, setActiveAuthProvider } = useApp();
   const { balance, refresh: refreshWallet } = useWallet();
 
   useFocusEffect(
@@ -84,18 +85,20 @@ export default function Profile() {
   }
 
   const handleLogout = async () => {
-    try {
-      await signOut();
-      await signOutOAuth();
-    } catch (e) {
-      console.log('Firebase signout error:', e);
-    }
+    const results = await Promise.allSettled([signOut(), signOutOAuth()]);
+    results.forEach((result, index) => {
+      if (result.status === 'rejected') {
+        console.warn(index === 0 ? 'Firebase sign-out failed:' : 'Supabase sign-out failed:', result.reason);
+      }
+    });
     // Without this the stored uid survives and the auth gate would let the
     // next launch straight back in as a signed-out rider.
     await clearSession();
+    await clearGuestMode();
     await setActiveAuthProvider(null);
     setUser(null);
     setIsAuthed(false);
+    setVerifiedAuthUid(null);
     router.replace('/onboarding');
   };
 
